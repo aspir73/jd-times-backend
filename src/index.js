@@ -1,5 +1,5 @@
 import { fetchArticlesForFeed } from './rss.js';
-import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N } from './grouping.js';
+import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N, scoreClusterHotness } from './grouping.js';
 import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
@@ -189,21 +189,14 @@ async function handleGoogleLogin(request, env) {
 // ============================================================
 
 /**
- * GET /api/rss?feedId=1  또는  ?category=AI%2F보안  (둘 다 없으면 이 사용자의 전체 구독 피드)
- * ?force=true 로 캐시 무시하고 강제 새로고침
- * ?hours=48(기본, 2일) | 숫자 | 'all'(전체 기간)
+ * 사용자의 구독 피드를 기준으로 실시간 수집+아카이브 병합 후 클러스터링까지 수행하는 공용 코어.
+ * GET /api/rss와 GET /api/digest/hot이 이 결과를 공유하고, 상태(읽음/북마크/스크랩) 병합과
+ * 최종 응답 포맷은 각 호출부가 맡는다.
  *
- * 실시간 RSS 수집 결과 + 아카이브(Cron/이전 수집분)를 병합해서 응답한다.
- * 수집·아카이브는 사용자 공용이고, 피드 이름/카테고리와 읽음·북마크·스크랩 상태만 사용자별로 입힌다.
+ * @param {{feedId?: string|null, category?: string|null, windowHours: number|null, force?: boolean}} options
+ * @returns {Promise<{clusters: Array, allArticles: Array, failedFeeds: Array}>}
  */
-async function handleGetRss(request, env, ctx, user) {
-  const url = new URL(request.url);
-  const feedId = url.searchParams.get('feedId');
-  const category = url.searchParams.get('category');
-  const hoursParam = url.searchParams.get('hours');
-  const force = url.searchParams.get('force') === 'true';
-  const windowHours = resolveWindowHours(hoursParam);
-
+async function collectUserClusters(env, ctx, user, { feedId, category, windowHours, force = false }) {
   let feeds;
   if (feedId) {
     const feed = await getUserFeed(env.DB, user.id, feedId);
@@ -213,7 +206,7 @@ async function handleGetRss(request, env, ctx, user) {
   }
 
   if (feeds.length === 0) {
-    return json({ clusters: [], totalArticles: 0, fetchedAt: new Date().toISOString() });
+    return { clusters: [], allArticles: [], failedFeeds: [] };
   }
 
   // 사용자가 정한 피드 이름/카테고리 (응답에만 입힘 — 아카이브에는 카탈로그 공용 값으로 저장)
@@ -308,6 +301,36 @@ async function handleGetRss(request, env, ctx, user) {
     (a, b) => new Date(b.primaryArticle.pubDate).getTime() - new Date(a.primaryArticle.pubDate).getTime()
   );
 
+  return { clusters, allArticles, failedFeeds };
+}
+
+/**
+ * GET /api/rss?feedId=1  또는  ?category=AI%2F보안  (둘 다 없으면 이 사용자의 전체 구독 피드)
+ * ?force=true 로 캐시 무시하고 강제 새로고침
+ * ?hours=48(기본, 2일) | 숫자 | 'all'(전체 기간)
+ *
+ * 실시간 RSS 수집 결과 + 아카이브(Cron/이전 수집분)를 병합해서 응답한다.
+ * 수집·아카이브는 사용자 공용이고, 피드 이름/카테고리와 읽음·북마크·스크랩 상태만 사용자별로 입힌다.
+ */
+async function handleGetRss(request, env, ctx, user) {
+  const url = new URL(request.url);
+  const feedId = url.searchParams.get('feedId');
+  const category = url.searchParams.get('category');
+  const hoursParam = url.searchParams.get('hours');
+  const force = url.searchParams.get('force') === 'true';
+  const windowHours = resolveWindowHours(hoursParam);
+
+  const { clusters, allArticles, failedFeeds } = await collectUserClusters(env, ctx, user, {
+    feedId,
+    category,
+    windowHours,
+    force,
+  });
+
+  if (clusters.length === 0 && allArticles.length === 0) {
+    return json({ clusters: [], totalArticles: 0, fetchedAt: new Date().toISOString() });
+  }
+
   // read/bookmark/pick 상태 매핑 (articleId는 이미 부여되어 있음)
   const allIds = clusters.flatMap((c) => [
     c.primaryArticle.articleId,
@@ -348,6 +371,76 @@ async function handleGetRss(request, env, ctx, user) {
   return json({
     clusters: withStatus,
     totalArticles: allArticles.length,
+    fetchedAt: new Date().toISOString(),
+    ...(failedFeeds.length > 0 ? { failedFeeds } : {}),
+  });
+}
+
+const DEFAULT_DIGEST_WINDOW_HOURS = 12;
+const DEFAULT_DIGEST_TOP_N = 1;
+
+/**
+ * GET /api/digest/hot?hours=12&topN=1
+ * 경영진 보고용: 지정 시간(기본 12시간) 이내 기사를 주제(카테고리)별로 묶고, 그중 가장 "핫한"
+ * (= 여러 매체가 동시에 다룬) 클러스터를 topN개씩 뽑아 반환한다. 카테고리 자체는 그 안의 1위
+ * 클러스터 핫함 점수가 높은 순으로 정렬한다. 점수 산정 기준은 grouping.js의 scoreClusterHotness 참고
+ * (보도 범위 > 언론사 신뢰도 > 최신성 순으로 비중을 둠).
+ */
+async function handleGetHotDigest(request, env, ctx, user) {
+  const url = new URL(request.url);
+  const parsedHours = Number(url.searchParams.get('hours'));
+  const windowHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : DEFAULT_DIGEST_WINDOW_HOURS;
+  const parsedTopN = Number(url.searchParams.get('topN'));
+  const topN = Number.isFinite(parsedTopN) && parsedTopN > 0 ? Math.floor(parsedTopN) : DEFAULT_DIGEST_TOP_N;
+
+  const { clusters, failedFeeds } = await collectUserClusters(env, ctx, user, {
+    feedId: null,
+    category: null,
+    windowHours,
+    force: false,
+  });
+
+  const allIds = clusters.flatMap((c) => [c.primaryArticle.articleId, ...c.relatedArticles.map((r) => r.articleId)]);
+  const statusMap = await getStatusMap(env.DB, user.id, allIds);
+  const applyStatus = (article) => {
+    const status = statusMap.get(article.articleId);
+    return {
+      ...article,
+      isRead: !!status?.is_read,
+      isBookmarked: !!status?.is_bookmarked,
+      isPicked: !!status?.is_picked,
+      pubDateDisplay: formatKstDisplay(article.pubDate),
+    };
+  };
+
+  const byCategory = new Map();
+  for (const cluster of clusters) {
+    const cat = cluster.primaryArticle.category || '일반';
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(cluster);
+  }
+
+  const topics = [...byCategory.entries()]
+    .map(([category, categoryClusters]) => {
+      const ranked = categoryClusters
+        .map((cluster) => ({ cluster, hotness: scoreClusterHotness(cluster, { recencyWindowHours: windowHours }) }))
+        .sort((a, b) => b.hotness - a.hotness)
+        .slice(0, topN);
+
+      const topClusters = ranked.map(({ cluster, hotness }) => ({
+        ...cluster,
+        primaryArticle: { ...applyStatus(cluster.primaryArticle), hotness: Math.round(hotness * 100) / 100 },
+        relatedArticles: cluster.relatedArticles.map(applyStatus),
+      }));
+
+      return { category, topHotness: ranked[0]?.hotness ?? 0, clusters: topClusters };
+    })
+    .sort((a, b) => b.topHotness - a.topHotness)
+    .map(({ category, clusters: topClusters }) => ({ category, clusters: topClusters }));
+
+  return json({
+    windowHours,
+    topics,
     fetchedAt: new Date().toISOString(),
     ...(failedFeeds.length > 0 ? { failedFeeds } : {}),
   });
@@ -680,6 +773,9 @@ async function routeUser(request, env, ctx, user, pathname) {
 
   if (pathname === '/api/rss' && method === 'GET') {
     return handleGetRss(request, env, ctx, user);
+  }
+  if (pathname === '/api/digest/hot' && method === 'GET') {
+    return handleGetHotDigest(request, env, ctx, user);
   }
   if (pathname === '/api/feeds' && method === 'GET') {
     const category = new URL(request.url).searchParams.get('category');

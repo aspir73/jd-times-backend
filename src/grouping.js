@@ -28,7 +28,7 @@ const STOPWORDS = new Set([
  * 주요 통신사/일간지/전문지에 가점을 주고, 목록에 없는 언론사는 기본값(1)을 사용한다.
  * (참고: 본문 길이는 저희가 원문을 긁어오지 않아서 점수에 못 넣고, 대신 RSS 요약문 유무/길이로 대체한다.)
  */
-const SOURCE_CREDIBILITY = {
+export const SOURCE_CREDIBILITY = {
   연합뉴스: 2.0,
   '연합뉴스TV': 1.8,
   KBS: 1.8,
@@ -62,6 +62,25 @@ function scoreArticleForPrimary(article) {
   const summaryScore = Math.min(summaryLen / 200, 1); // 200자 이상이면 만점
 
   return credibility * 2 + recencyScore * 1.5 + summaryScore * 1;
+}
+
+/**
+ * 클러스터의 "핫함" 점수 — 경영진 보고용 Top 기사 선정(index.js GET /api/digest/hot)에서 사용.
+ * 가장 크게 보는 신호는 보도 범위(= 같은 클러스터로 묶인, 즉 여러 매체가 동시에 다룬 기사 수):
+ * 특정 사안을 몇 개 매체가 동시에 보도했는지가 "지금 얼마나 핫한가"를 가장 잘 드러내는 저비용
+ * 신호이기 때문. 대표기사의 언론사 신뢰도와 최신성은 그 다음 비중으로 동점을 가른다.
+ * (주의) 아직 여러 매체가 받아쓰지 않은 단독 기사는 보도 범위가 1이라 낮게 나올 수 있다 —
+ * 그런 기사를 놓치지 않으려면 호출부에서 우선순위 피드는 별도로 항상 포함시키는 식으로 보완해야 한다.
+ */
+export function scoreClusterHotness(cluster, { recencyWindowHours = 12 } = {}) {
+  const coverage = 1 + cluster.relatedArticles.length;
+  const credibility = SOURCE_CREDIBILITY[cluster.primaryArticle.source] ?? 1;
+
+  const ageMs = Date.now() - new Date(cluster.primaryArticle.pubDate).getTime();
+  const ageHours = Number.isFinite(ageMs) ? Math.max(0, ageMs / (1000 * 60 * 60)) : recencyWindowHours;
+  const recencyScore = Math.max(0, 1 - ageHours / recencyWindowHours);
+
+  return coverage * 3 + credibility * 1.5 + recencyScore;
 }
 
 /** 클러스터 멤버 중 대표기사를 점수 기준으로 선택, 나머지는 관련기사로 (최신순 정렬) */
