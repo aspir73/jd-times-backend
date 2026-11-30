@@ -19,6 +19,12 @@ id = "c28d7a5aba294a7c83bc25fa038e3602"
 # 설정: wrangler secret put RSS2JSON_API_KEY
 # vars에 넣지 말고 반드시 secret으로 등록할 것 (평문 노출 방지)
 
+# 배포 전 안전장치: GitHub(origin/main)보다 뒤처진 코드로는 배포를 막는다 (scripts/deploy-guard.mjs).
+# `npx wrangler deploy`/`wrangler dev` 때마다 먼저 실행됨. 급할 때 우회: SKIP_DEPLOY_GUARD=1
+# 권장 배포 명령: npm run deploy (테스트 → 배포 → 배포 후 상태 확인)
+[build]
+command = "node scripts/deploy-guard.mjs"
+
 # 4. Cron 트리거
 # - 매시 정각: 3의 배수 시(UTC)에는 전체 피드 수집, 나머지 시각에는 원문 링크 변환만
 # - 오전 7~10시 KST(=22:00~00:30 UTC, 30분마다): Today News 마감 직전이라 더 자주 수집
