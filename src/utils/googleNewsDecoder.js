@@ -61,6 +61,31 @@ export async function decodeGoogleNewsUrl(googleUrl, env = {}) {
 
 const DECODE_PROXY_URL_KV_KEY = 'system:decode_proxy_url';
 
+/**
+ * 대량 변환용: NAS 릴레이 한 번만 시도하고, 실패하면 null (Worker에서 구글로 직접 요청하는 폴백은
+ * 어차피 차단돼 실패하면서 요청을 여러 번 써버리므로, 하루 수백 건을 처리하는 백그라운드 변환에선 생략).
+ * @returns {Promise<string|null>} 원문 URL 또는 null
+ */
+export async function decodeGoogleNewsUrlViaNasOnly(googleUrl, env = {}) {
+  try {
+    if (!googleUrl || !isGoogleNewsHost(new URL(googleUrl).hostname)) return null;
+    const viaNas = await decodeViaNasProxy(googleUrl, env);
+    if (!viaNas) return null;
+    const normalized = normalizeUrl(viaNas);
+    const host = new URL(normalized).hostname;
+    // 릴레이가 가끔 기사 대신 언론사 아이콘 이미지 주소(lh3.googleusercontent.com/...=w16)를 돌려준다 → 실패로 처리
+    if (isGoogleNewsHost(host) || isGoogleAssetHost(host)) return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+/** 기사 원문일 수 없는 구글 이미지/정적 파일 호스트 */
+function isGoogleAssetHost(hostname) {
+  return /(^|\.)(googleusercontent\.com|gstatic\.com|ggpht\.com)$/.test(hostname);
+}
+
 /** 0차 시도: NAS 등 가정용 IP에서 돌아가는 전용 릴레이 서버(nas-decode-server) 경유 */
 async function decodeViaNasProxy(googleUrl, env) {
   try {
