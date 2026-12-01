@@ -5,6 +5,7 @@ import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
 import { backfillOriginalLinks, isDailyExportRun, sendDailyExport } from './dailyExport.js';
+import { CeoReportError, getCeoReport } from './ceoReport.js';
 
 /**
  * 매시 정각 Cron (wrangler.toml crons와 같은 문자열이어야 함).
@@ -682,6 +683,20 @@ async function routeAdmin(request, env, admin, pathname) {
   // 07시 시트 내보내기를 지금 바로 한 번 실행 (Apps Script 연결 확인용) — 지난 24시간 수집분
   if (pathname === '/api/admin/export-sheet' && method === 'POST') {
     return json(await sendDailyExport(env));
+  }
+  // CEO Report 화면: 구글 시트 "CEO 보고" 탭 (최근 days개 보고일, 기본 7)
+  if (pathname === '/api/admin/ceo-report' && method === 'GET') {
+    const url = new URL(request.url);
+    try {
+      return json(
+        await getCeoReport(env, { days: url.searchParams.get('days'), force: url.searchParams.get('force') === 'true' })
+      );
+    } catch (err) {
+      if (err instanceof CeoReportError) {
+        return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
+      }
+      throw err;
+    }
   }
   if (pathname === '/api/admin/stats' && method === 'GET') {
     return json(await getAdminStats(env.DB));

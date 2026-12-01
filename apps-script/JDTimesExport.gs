@@ -37,6 +37,9 @@ function doPost(e) {
     const token = PropertiesService.getScriptProperties().getProperty('SHARED_TOKEN');
     if (!token || body.token !== token) return json_({ ok: false, error: 'BAD_TOKEN' });
 
+    // 앱의 "CEO Report" 화면용: CEO 보고 탭을 읽어서 최근 보고일 순으로 돌려준다 (읽기 전용)
+    if (body.action === 'ceoReport') return json_(readCeoReport_(body.days));
+
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const lock = LockService.getScriptLock();
     lock.waitLock(30000);
@@ -84,6 +87,39 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: String(err) });
   }
+}
+
+/** "CEO 보고" 탭 → 최근 days개 보고일의 선정 기사 (보고일 최신순, 날짜 안에서는 순위순) */
+function readCeoReport_(days) {
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(CEO_SHEET_NAME);
+  const result = { ok: true, version: 2, spreadsheetUrl: ss.getUrl(), reports: [] };
+  if (!sheet || sheet.getLastRow() < 2) return result;
+
+  const range = sheet.getRange(2, 1, sheet.getLastRow() - 1, CEO_HEADERS.length);
+  const values = range.getValues();
+  const displays = range.getDisplayValues();
+  const keys = ['date', 'rank', 'category', 'title', 'source', 'link', 'summary', 'reason', 'verified', 'articleId'];
+
+  const rows = [];
+  displays.forEach(function (r, i) {
+    const rawDate = values[i][0];
+    const date = rawDate instanceof Date ? Utilities.formatDate(rawDate, 'Asia/Seoul', 'yyyy-MM-dd') : String(r[0]).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const o = {};
+    keys.forEach(function (k, j) { o[k] = String(r[j] || '').trim(); });
+    o.date = date;
+    o.rank = Number(o.rank) || 0;
+    o.verified = o.verified.toUpperCase() === 'Y';
+    rows.push(o);
+  });
+
+  const limit = Math.max(1, Math.min(Number(days) || 7, 31));
+  const dates = Array.from(new Set(rows.map(function (r) { return r.date; }))).sort().reverse().slice(0, limit);
+  result.reports = dates.map(function (d) {
+    return { date: d, items: rows.filter(function (r) { return r.date === d; }).sort(function (a, b) { return a.rank - b.rank; }) };
+  });
+  return result;
 }
 
 /** 브라우저로 웹 앱 주소를 열었을 때 살아 있는지 확인용 */
