@@ -23,14 +23,15 @@
 import http from 'node:http';
 import net from 'node:net';
 import dns from 'node:dns/promises';
-import { pathToFileURL } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 const TOKEN = process.env.DECODE_TOKEN;
 const PORT = Number(process.env.PORT) || 8787;
 
-// 테스트에서 import할 때는 서버를 띄우지 않는다 (node server.js로 직접 실행할 때만)
-const IS_MAIN = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+// node --test(테스트)에서 import할 때만 서버를 띄우지 않는다.
+// 주의: argv[1]로 "직접 실행"을 판별하면 안 된다 — pm2는 자기 래퍼로 실행해서 argv[1]이 server.js가 아니다
+// (2026-12-03 그렇게 했다가 릴레이가 포트를 안 열어 변환이 멈춘 적 있음).
+const IS_MAIN = !process.env.NODE_TEST_CONTEXT;
 
 if (IS_MAIN && !TOKEN) {
   console.error('DECODE_TOKEN 환경변수가 필요합니다. 예: DECODE_TOKEN=원하는비밀값 node server.js');
