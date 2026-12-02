@@ -6,7 +6,8 @@
  *
  * 흐름:
  *  1) 수집 Cron이 돌 때마다 backfillOriginalLinks()가 아직 변환 안 된 새 기사 링크를 NAS 릴레이로
- *     원문 주소로 바꿔 archived_articles.original_link에 저장한다 (무료 플랜은 한 번 실행에 외부 요청
+ *     원문 주소로 바꿔 archived_articles.original_link에 저장한다. 이때 릴레이가 기사 페이지의 설명 문구도
+ *     읽어와서 summary(요약)에 저장한다 — 구글 뉴스 RSS에는 요약이 없기 때문 (무료 플랜은 한 번 실행에 외부 요청
  *     50개 제한이라 한 번에 조금씩만 — 하루 15회쯤 돌면서 하루치 수백 건을 따라잡는다).
  *  2) 06:30 KST에 sendDailyExport()가 지난 24시간 동안 처음 수집된 기사를 모아
  *     Google Apps Script 웹 앱(EXPORT_WEBHOOK_URL)으로 보내고, 스크립트가 드라이브 시트에 줄을 추가한다.
@@ -17,7 +18,7 @@
  *  둘 중 하나라도 없으면 내보내기는 조용히 건너뛴다.
  * 선택(vars): EXPORT_USER_ID — 이 사용자가 구독한 피드의 기사만 내보낸다 (기본 1 = 기존 소유자/어드민)
  */
-import { decodeGoogleNewsUrlViaNasOnly } from './utils/googleNewsDecoder.js';
+import { decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 
 const MAX_DECODE_ATTEMPTS = 3;
 const DECODE_CONCURRENCY = 5;
@@ -37,7 +38,7 @@ export function isDailyExportRun(event) {
 export async function backfillOriginalLinks(env, limit) {
   if (!limit || limit <= 0) return { tried: 0, decoded: 0 };
   const { results } = await env.DB.prepare(
-    `SELECT article_id, link FROM archived_articles
+    `SELECT article_id, link, title FROM archived_articles
       WHERE original_link IS NULL
         AND decode_attempts < ?
         AND first_seen_at >= datetime('now', '-2 days')
@@ -53,14 +54,17 @@ export async function backfillOriginalLinks(env, limit) {
   let decodedCount = 0;
   for (let i = 0; i < results.length; i += DECODE_CONCURRENCY) {
     const batch = results.slice(i, i + DECODE_CONCURRENCY);
-    const decoded = await Promise.all(batch.map((row) => decodeGoogleNewsUrlViaNasOnly(row.link, env)));
+    const decoded = await Promise.all(batch.map((row) => decodeGoogleNewsViaNasWithSummary(row.link, env)));
     batch.forEach((row, idx) => {
       if (decoded[idx]) decodedCount++;
       updates.push(
         decoded[idx]
-          ? env.DB.prepare(
-              'UPDATE archived_articles SET original_link = ?, decode_attempts = decode_attempts + 1 WHERE article_id = ?'
-            ).bind(decoded[idx], row.article_id)
+          ? // 릴레이가 기사 설명 문구를 주면 요약으로 저장 (구글 뉴스 RSS의 요약은 비어 있거나 '제목+언론사'뿐)
+            env.DB.prepare(
+              `UPDATE archived_articles
+                  SET original_link = ?, summary = COALESCE(NULLIF(?, ''), summary), decode_attempts = decode_attempts + 1
+                WHERE article_id = ?`
+            ).bind(decoded[idx].url, summaryUnlessTitle(decoded[idx].summary, row.title), row.article_id)
           : env.DB.prepare(
               'UPDATE archived_articles SET decode_attempts = decode_attempts + 1 WHERE article_id = ?'
             ).bind(row.article_id)
@@ -69,6 +73,16 @@ export async function backfillOriginalLinks(env, limit) {
   }
   await env.DB.batch(updates);
   return { tried: results.length, decoded: decodedCount };
+}
+
+/** 일부 언론사는 설명 문구에 제목만 넣는다 → 제목과 사실상 같으면 요약으로 쓰지 않는다 */
+export function summaryUnlessTitle(summary, title) {
+  if (!summary) return '';
+  const norm = (s) => (s || '').replace(/[^\p{L}\p{N}]/gu, '');
+  const s = norm(summary.replace(/^\s*\[[^\]]*\]/, ''));
+  const t = norm((title || '').replace(/^\s*\[[^\]]*\]/, '')); // '[단독]' 같은 머리표는 빼고 비교
+  if (!t) return summary;
+  return s.length <= t.length + 5 && (s.includes(t) || t.includes(s)) ? '' : summary;
 }
 
 const pad = (n) => String(n).padStart(2, '0');

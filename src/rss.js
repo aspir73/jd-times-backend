@@ -282,9 +282,17 @@ export async function fetchArticlesForFeed(feed, env, force = false) {
   }
 }
 
-function extractSummary(rawDescription, title, source) {
+export function extractSummary(rawDescription, title, source) {
   if (!rawDescription) return '';
-  const cleaned = rawDescription.replace(/\s+/g, ' ').trim();
+  // 구글 뉴스 description은 이중 이스케이프돼 있어 decodeEntities 뒤에도 '&nbsp;'가 글자 그대로 남는다
+  // ("제목&nbsp;&nbsp;언론사") → 공백으로 바꿔야 아래의 '제목+언론사뿐인지' 비교가 맞는다
+  const cleaned = rawDescription
+    .replace(/&nbsp;| /gi, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
   const titleNorm = (title || '').replace(/\s+/g, ' ').trim();
   const comboNorm = `${titleNorm} ${source || ''}`.replace(/\s+/g, ' ').trim();
   // 구글 뉴스 description은 실제 요약이 아니라 "제목 + 언론사명" 링크뿐인 경우가 대부분 → 그런 경우는 빈 값 처리

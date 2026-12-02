@@ -11,6 +11,9 @@
  * 토큰 인증을 요구한다. 외부(Cloudflare Tunnel 등)에 노출해도 이 두 가지 제약 덕분에
  * SSRF/오픈 릴레이로 악용되기 어렵다.
  *
+ * 추가 기능: /decode?url=...&summary=1 이면 원문 기사 페이지의 설명 문구(og:description)도
+ * {url, summary}로 함께 돌려준다 (구글 뉴스 RSS에는 요약이 없어서).
+ *
  * 실행: DECODE_TOKEN=원하는비밀값 node server.js
  * 환경변수:
  *   - DECODE_TOKEN (필수) — Worker가 보내는 Authorization: Bearer 값과 대조
@@ -18,12 +21,18 @@
  */
 
 import http from 'node:http';
+import net from 'node:net';
+import dns from 'node:dns/promises';
+import { pathToFileURL } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 const TOKEN = process.env.DECODE_TOKEN;
 const PORT = Number(process.env.PORT) || 8787;
 
-if (!TOKEN) {
+// 테스트에서 import할 때는 서버를 띄우지 않는다 (node server.js로 직접 실행할 때만)
+const IS_MAIN = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (IS_MAIN && !TOKEN) {
   console.error('DECODE_TOKEN 환경변수가 필요합니다. 예: DECODE_TOKEN=원하는비밀값 node server.js');
   process.exit(1);
 }
@@ -258,6 +267,131 @@ async function decodeGoogleNewsUrl(googleUrl) {
   return null;
 }
 
+// ───────────────────────── 기사 요약(설명 문구) 가져오기 ─────────────────────────
+// 구글 뉴스 RSS에는 요약이 없어서(제목+언론사명뿐), 원문 주소를 알아낸 김에 기사 페이지의
+// og:description / description 메타 태그(보통 기사 첫 1~2문장)를 읽어 함께 돌려준다.
+// 원문 주소는 구글이 알려준 임의의 주소이므로, 이 서버가 내부망(NAS·공유기 등)을 찌르는 통로가 되지
+// 않도록 공인 IP로만 요청하고, 리다이렉트도 직접 따라가며 매번 같은 검사를 한다.
+
+const SUMMARY_TIMEOUT_MS = 6000;
+const SUMMARY_MAX_BYTES = 512 * 1024; // 메타 태그는 <head>에 있으므로 앞부분만 읽는다
+const SUMMARY_MAX_CHARS = 300;
+const MAX_REDIRECTS = 3;
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return (
+      a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224
+    );
+  }
+  const v6 = ip.toLowerCase();
+  if (v6.startsWith('::ffff:')) return isPrivateIp(v6.slice(7));
+  return v6 === '::' || v6 === '::1' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80');
+}
+
+async function assertPublicHttpUrl(rawUrl) {
+  const u = new URL(rawUrl);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('BAD_PROTOCOL');
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
+  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error('PRIVATE_ADDRESS');
+  return u;
+}
+
+function decodeAllEntities(value) {
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+/** <head> 안의 설명 메타 태그 값 (og:description → description → twitter:description 순) */
+export function extractDescription(html) {
+  const head = html.slice(0, html.search(/<\/head>/i) > 0 ? html.search(/<\/head>/i) : 200000);
+  for (const key of ['og:description', 'description', 'twitter:description']) {
+    const k = key.replace(':', '\\:');
+    const patterns = [
+      new RegExp(`<meta[^>]+(?:property|name)=["']${k}["'][^>]*content=["']([^"']*)["']`, 'i'),
+      new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${k}["']`, 'i'),
+    ];
+    for (const p of patterns) {
+      const m = head.match(p);
+      if (m && m[1]) {
+        const text = decodeAllEntities(m[1]).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        if (text.length >= 20) return text.length > SUMMARY_MAX_CHARS ? `${text.slice(0, SUMMARY_MAX_CHARS)}…` : text;
+      }
+    }
+  }
+  return '';
+}
+
+/** 응답 바이트의 문자 인코딩 (국내 언론사 중 EUC-KR 사이트가 아직 있다) */
+function detectCharset(contentType, bytes) {
+  const fromHeader = /charset=([\w-]+)/i.exec(contentType || '');
+  if (fromHeader) return fromHeader[1].toLowerCase();
+  const head = Buffer.from(bytes.slice(0, 4096)).toString('latin1');
+  const fromMeta = /<meta[^>]+charset=["']?([\w-]+)/i.exec(head);
+  return fromMeta ? fromMeta[1].toLowerCase() : 'utf-8';
+}
+
+async function readLimited(res) {
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (total < SUMMARY_MAX_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.length;
+  }
+  reader.cancel().catch(() => {});
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
+async function fetchArticleSummary(articleUrl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SUMMARY_TIMEOUT_MS);
+  try {
+    let current = articleUrl;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      await assertPublicHttpUrl(current);
+      const res = await fetch(current, {
+        headers: { ...BROWSER_HEADERS, 'Sec-Fetch-Site': 'cross-site' },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        current = new URL(res.headers.get('location'), current).toString();
+        continue;
+      }
+      if (!res.ok || !/html/i.test(res.headers.get('content-type') || '')) return '';
+      const bytes = await readLimited(res);
+      let html;
+      try {
+        html = new TextDecoder(detectCharset(res.headers.get('content-type'), bytes)).decode(bytes);
+      } catch {
+        html = new TextDecoder('utf-8').decode(bytes); // 이 Node 빌드가 모르는 인코딩
+      }
+      const summary = extractDescription(html);
+      // 인코딩을 잘못 읽어 깨진 글자(�)가 많으면 버린다
+      return (summary.match(/�/g) || []).length > 3 ? '' : summary;
+    }
+    return '';
+  } catch (err) {
+    console.log(`[summary] 실패 (${articleUrl}): ${String(err.message || err)}`);
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** SHA-256으로 길이를 고정시킨 뒤 timingSafeEqual로 비교 — 토큰 길이/내용에 따른 타이밍 사이드채널 방지 */
 function checkAuth(req) {
   const header = req.headers['authorization'] || '';
@@ -302,8 +436,10 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ url: null }));
       return;
     }
+    // summary=1이면 기사 페이지의 설명 문구도 함께 (실패해도 url은 그대로 돌려준다)
+    const summary = requestUrl.searchParams.get('summary') === '1' ? await fetchArticleSummary(resolvedUrl) : undefined;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ url: resolvedUrl }));
+    res.end(JSON.stringify(summary === undefined ? { url: resolvedUrl } : { url: resolvedUrl, summary }));
   } catch (err) {
     const status = err && err.status ? err.status : 500;
     console.log(`[decode] 요청 처리 실패: ${String(err)}`);
@@ -312,6 +448,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`[decode-server] listening on :${PORT}`);
-});
+if (IS_MAIN) {
+  server.listen(PORT, () => {
+    console.log(`[decode-server] listening on :${PORT}`);
+  });
+}
+
+export { fetchArticleSummary, isPrivateIp };

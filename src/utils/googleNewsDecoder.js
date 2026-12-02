@@ -36,7 +36,7 @@ export async function decodeGoogleNewsUrl(googleUrl, env = {}) {
     if (!isGoogleNewsHost(url.hostname)) return googleUrl;
 
     const viaNas = await decodeViaNasProxy(googleUrl, env);
-    if (viaNas) return normalizeUrl(viaNas);
+    if (viaNas) return normalizeUrl(viaNas.url);
 
     const gnArtId = extractGoogleNewsArticleId(url);
     if (!gnArtId) {
@@ -67,18 +67,36 @@ const DECODE_PROXY_URL_KV_KEY = 'system:decode_proxy_url';
  * @returns {Promise<string|null>} 원문 URL 또는 null
  */
 export async function decodeGoogleNewsUrlViaNasOnly(googleUrl, env = {}) {
+  return (await decodeGoogleNewsViaNasWithSummary(googleUrl, env, { withSummary: false }))?.url ?? null;
+}
+
+/**
+ * 대량 변환 + 요약: NAS 릴레이에 원문 주소와 함께 기사 설명 문구(og:description)도 받아온다.
+ * 구글 뉴스 RSS에는 요약이 없어서 이것이 기사 요약의 유일한 출처다.
+ * 릴레이가 예전 버전이면 summary 없이 url만 온다 → summary ''.
+ * @returns {Promise<{url:string, summary:string}|null>}
+ */
+export async function decodeGoogleNewsViaNasWithSummary(googleUrl, env = {}, { withSummary = true } = {}) {
   try {
     if (!googleUrl || !isGoogleNewsHost(new URL(googleUrl).hostname)) return null;
-    const viaNas = await decodeViaNasProxy(googleUrl, env);
+    const viaNas = await decodeViaNasProxy(googleUrl, env, { withSummary });
     if (!viaNas) return null;
-    const normalized = normalizeUrl(viaNas);
+    const normalized = normalizeUrl(viaNas.url);
     const host = new URL(normalized).hostname;
     // 릴레이가 가끔 기사 대신 언론사 아이콘 이미지 주소(lh3.googleusercontent.com/...=w16)를 돌려준다 → 실패로 처리
     if (isGoogleNewsHost(host) || isGoogleAssetHost(host)) return null;
-    return normalized;
+    return { url: normalized, summary: cleanArticleSummary(viaNas.summary) };
   } catch {
     return null;
   }
+}
+
+/** 릴레이가 준 설명 문구 정리: 너무 짧거나 문자열이 아니면 버리고 300자로 자른다 */
+export function cleanArticleSummary(raw) {
+  if (typeof raw !== 'string') return '';
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (text.length < 20) return '';
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
 /** 기사 원문일 수 없는 구글 이미지/정적 파일 호스트 */
@@ -87,16 +105,18 @@ function isGoogleAssetHost(hostname) {
 }
 
 /** 0차 시도: NAS 등 가정용 IP에서 돌아가는 전용 릴레이 서버(nas-decode-server) 경유 */
-async function decodeViaNasProxy(googleUrl, env) {
+async function decodeViaNasProxy(googleUrl, env, { withSummary = false } = {}) {
   try {
     const proxyUrlRaw = env.RSS_CACHE ? await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY) : null;
     if (!proxyUrlRaw) return null;
 
     const proxyUrl = new URL(proxyUrlRaw);
     proxyUrl.searchParams.set('url', googleUrl);
+    if (withSummary) proxyUrl.searchParams.set('summary', '1');
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    // 요약을 받을 때는 릴레이가 기사 페이지를 한 번 더 열므로(최대 6초) 여유를 더 준다
+    const timer = setTimeout(() => controller.abort(), withSummary ? 15000 : 8000);
     try {
       const res = await fetch(proxyUrl.toString(), {
         headers: env.DECODE_PROXY_TOKEN ? { Authorization: `Bearer ${env.DECODE_PROXY_TOKEN}` } : {},
@@ -109,7 +129,7 @@ async function decodeViaNasProxy(googleUrl, env) {
       const data = await res.json();
       if (data?.url && typeof data.url === 'string' && data.url.startsWith('http')) {
         console.log('[decodeGoogleNewsUrl] NAS 프록시 성공:', data.url);
-        return data.url;
+        return { url: data.url, summary: data.summary };
       }
       return null;
     } finally {

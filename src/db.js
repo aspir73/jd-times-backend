@@ -324,7 +324,8 @@ export async function upsertArchivedArticles(db, articles) {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
              ON CONFLICT(article_id) DO UPDATE SET
                title = excluded.title,
-               summary = excluded.summary,
+               -- RSS가 빈 요약을 주면(구글 뉴스) 릴레이로 받아 둔 기사 요약을 지우지 않는다
+               summary = CASE WHEN excluded.summary <> '' THEN excluded.summary ELSE archived_articles.summary END,
                embedding = COALESCE(excluded.embedding, archived_articles.embedding),
                last_seen_at = CURRENT_TIMESTAMP`
           )
