@@ -1,0 +1,26 @@
+# JD Times 백엔드 — 작업 방침
+
+Cloudflare Worker + D1 + KV. 프론트엔드는 별도 저장소 `aspir73/jd-times-frontend`(Next.js, Vercel)다.
+이 저장소는 PUBLIC이다 — 비밀값, 개인 이메일, 내부 IP 같은 정보는 코드·커밋·이 파일에 절대 쓰지 않는다.
+
+## 배포 (확인 없이 자동으로)
+- 변경이 끝나고 테스트가 통과하면 사용자에게 묻지 않고 프로덕션까지 배포한다. 순서: 백엔드 먼저, 그다음 프론트엔드.
+- 백엔드 배포 절차:
+  1. `git fetch origin main` 후 origin/main을 병합한다 (뒤처진 코드로 배포하면 다른 PC·세션의 최신 기능이 프로덕션에서 사라진다 — 2026-12-01에 이 때문에 모든 API가 404가 된 장애가 있었다).
+  2. 변경을 main에 올린다 (`git push origin main`). **origin/main에 없는 코드는 배포하지 않는다** — 브랜치에서 배포하면 다음 main 배포 때 되돌아간다.
+  3. `npm run deploy` — 테스트 → `wrangler deploy` → `/api/auth/me`가 401 LOGIN_REQUIRED인지 확인까지 한 번에 한다. 실패하면 `npx wrangler rollback`을 제안한다.
+  - `wrangler deploy`는 `scripts/deploy-guard.mjs`를 먼저 실행해 HEAD가 origin/main보다 뒤처져 있으면 배포를 막는다. 이 가드를 끄지 않는다 (`SKIP_DEPLOY_GUARD=1`은 사용자가 명시적으로 요청할 때만).
+- 배포 후 커밋 SHA와 확인 결과를 보고한다.
+- 다음은 반드시 먼저 사용자에게 확인한다: D1 마이그레이션·데이터 삭제 같은 DB 변경, 비밀값(`wrangler secret`) 변경, force push.
+
+## 클라우드 세션(모바일 앱 / claude.ai/code)에서 작업할 때
+- `wrangler`는 환경 변수 `CLOUDFLARE_API_TOKEN`(+ `CLOUDFLARE_ACCOUNT_ID`)으로 인증한다. 없으면 배포하지 말고 코드 수정·테스트·push까지만 한 뒤 "PC에서 배포 필요"라고 알린다.
+- NAS(구글 뉴스 링크 변환 중계 서버, `nas-decode-server/`)는 집 내부망이라 클라우드에서 접근할 수 없다. NAS 작업은 PC 세션에서 한다.
+- 이 파일 밖의 PC 전용 메모(장애 기록 등)는 클라우드 세션에 없다. 오래 유지할 규칙은 이 파일에 추가한다.
+
+## 알아둘 제약
+- Workers 무료 플랜: 계정당 Cron 5개(모두 사용 중 — 새 Cron을 추가하지 말고 기존 Cron에 합친다), 요청당 서브리퀘스트 50개, CPU 10ms.
+- Cron 문자열은 `wrangler.toml`과 `src/index.js`(`HOURLY_CRON`)·`src/dailyExport.js`(`isDailyExportRun`)에서 정확히 같아야 한다.
+- 매일 07:00 KST(22:00 UTC)에 수집 → 구글 시트 내보내기(`src/dailyExport.js`, Apps Script는 `apps-script/JDTimesExport.gs`). Apps Script를 고치면 사용자가 직접 "새 버전으로 배포"해야 반영된다.
+- 매일 07:00 KST에 Claude 예약 작업이 시트를 읽어 CEO 보고 기사를 고르고 메일을 보낸다(이 저장소 코드는 바꾸지 않음). 앱은 `/api/admin/ceo-report`로 그 결과를 읽는다.
+- 테스트: `npm test` (node:test).
