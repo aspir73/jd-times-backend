@@ -19,6 +19,7 @@
  * 선택(vars): EXPORT_USER_ID — 이 사용자가 구독한 피드의 기사만 내보낸다 (기본 1 = 기존 소유자/어드민)
  */
 import { decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
+import { extractSummary } from './rss.js';
 
 const MAX_DECODE_ATTEMPTS = 3;
 /** 시트 내보내기에서 뺄 '지난 기사' 기준: 수집 시점보다 이만큼 이전에 발행된 기사 */
@@ -84,7 +85,8 @@ export function summaryUnlessTitle(summary, title) {
   const s = norm(summary.replace(/^\s*\[[^\]]*\]/, ''));
   const t = norm((title || '').replace(/^\s*\[[^\]]*\]/, '')); // '[단독]' 같은 머리표는 빼고 비교
   if (!t) return summary;
-  return s.length <= t.length + 5 && (s.includes(t) || t.includes(s)) ? '' : summary;
+  // 제목 뒤에 언론사명 정도(12자 이내)만 붙은 것도 요약이 아니다
+  return s.length <= t.length + 12 && (s.includes(t) || t.includes(s)) ? '' : summary;
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -142,7 +144,8 @@ export async function getDailyExportRows(db, { userId, endMs }) {
     title: r.title || '',
     link: r.original_link || r.link,
     linkIsOriginal: !!r.original_link,
-    summary: (r.summary || '').slice(0, 500),
+    // 예전에 저장된 '제목&nbsp;&nbsp;언론사'(구글 뉴스 RSS의 가짜 요약)나 제목만 반복한 설명은 빈 칸으로 보낸다
+    summary: summaryUnlessTitle(extractSummary(r.summary, r.title, r.source), r.title).slice(0, 500),
   }));
 }
 

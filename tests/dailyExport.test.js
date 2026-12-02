@@ -92,6 +92,16 @@ test('export skips articles published more than 3 days before they were collecte
   assert.ok(ids.includes('a-in1'));
 });
 
+test('export blanks fake summaries (google "title&nbsp;&nbsp;source") and keeps real ones', async () => {
+  const db = fakeD1();
+  seed(db);
+  db.sqlite.exec(`UPDATE archived_articles SET summary = 'AI 모델 취약점 공개&nbsp;&nbsp;파이낸셜뉴스' WHERE article_id = 'a-in1'`);
+  db.sqlite.exec(`UPDATE archived_articles SET summary = '삼성전자가 스마트싱스 기기 보안 업데이트를 이번 주부터 배포한다고 밝혔다.' WHERE article_id = 'a-in2'`);
+  const rows = await getDailyExportRows(db, { userId: 1, endMs: END });
+  assert.equal(rows[0].summary, '');
+  assert.equal(rows[1].summary, '삼성전자가 스마트싱스 기기 보안 업데이트를 이번 주부터 배포한다고 밝혔다.');
+});
+
 test('backfill decodes pending links, counts attempts, gives up after 3 failures', async () => {
   const db = fakeD1();
   seed(db);
