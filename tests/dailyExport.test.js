@@ -73,6 +73,25 @@ test('export rows: last 24h, only the user\'s feeds, user\'s feed names, origina
   assert.equal(rows[0].collectedAt, '2026-11-27 11:00');
 });
 
+test('export skips articles published more than 3 days before they were collected', async () => {
+  const db = fakeD1();
+  seed(db);
+  const ins = db.sqlite.prepare(`INSERT INTO archived_articles
+      (article_id, feed_id, feed_title, title, link, source, category, pub_date, pub_date_epoch, summary, first_seen_at)
+      VALUES (?, 1, '보안', ?, ?, '보안뉴스', '보안', '', ?, '', '2026-11-27 10:00:00')`);
+  const collected = Date.parse('2026-11-27T10:00:00Z');
+  ins.run('stale', '두 달 전 기사(새 피드 첫 수집)', GOOGLE(6), Date.parse('2026-09-27T00:00:00Z'));
+  ins.run('edge-in', '정확히 3일 전 기사', GOOGLE(7), collected - 3 * 24 * 3600 * 1000);
+  ins.run('edge-out', '3일하고 1분 전 기사', GOOGLE(8), collected - 3 * 24 * 3600 * 1000 - 60000);
+  ins.run('nodate', '발행일 모름', GOOGLE(9), null);
+  const ids = (await getDailyExportRows(db, { userId: 1, endMs: END })).map((r) => r.id);
+  assert.ok(!ids.includes('stale'));
+  assert.ok(!ids.includes('edge-out'));
+  assert.ok(ids.includes('edge-in'));
+  assert.ok(ids.includes('nodate'));
+  assert.ok(ids.includes('a-in1'));
+});
+
 test('backfill decodes pending links, counts attempts, gives up after 3 failures', async () => {
   const db = fakeD1();
   seed(db);

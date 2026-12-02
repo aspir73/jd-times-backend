@@ -9,7 +9,7 @@
  *     원문 주소로 바꿔 archived_articles.original_link에 저장한다. 이때 릴레이가 기사 페이지의 설명 문구도
  *     읽어와서 summary(요약)에 저장한다 — 구글 뉴스 RSS에는 요약이 없기 때문 (무료 플랜은 한 번 실행에 외부 요청
  *     50개 제한이라 한 번에 조금씩만 — 하루 15회쯤 돌면서 하루치 수백 건을 따라잡는다).
- *  2) 06:30 KST에 sendDailyExport()가 지난 24시간 동안 처음 수집된 기사를 모아
+ *  2) 06:30 KST에 sendDailyExport()가 지난 24시간 동안 처음 수집된 기사(발행 3일 이내만)를 모아
  *     Google Apps Script 웹 앱(EXPORT_WEBHOOK_URL)으로 보내고, 스크립트가 드라이브 시트에 줄을 추가한다.
  *
  * 설정(wrangler secret):
@@ -21,6 +21,8 @@
 import { decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 
 const MAX_DECODE_ATTEMPTS = 3;
+/** 시트 내보내기에서 뺄 '지난 기사' 기준: 수집 시점보다 이만큼 이전에 발행된 기사 */
+export const STALE_PUB_MS = 3 * 24 * 3600 * 1000;
 const DECODE_CONCURRENCY = 5;
 
 /** 06:30 내보내기 대상인지: '*\/30 21-23 * * *' 중 21:30 UTC(=06:30 KST) 실행 */
@@ -124,7 +126,13 @@ export async function getDailyExportRows(db, { userId, endMs }) {
     .bind(userId, msToSqliteUtc(startMs), msToSqliteUtc(endMs))
     .all();
 
-  return (results || []).map((r) => ({
+  // 수집 시점보다 3일 넘게 앞서 발행된 기사는 뺀다 — 새 피드의 첫 수집 때 몰려 들어오는 과거 기사나
+  // 키워드 검색에 다시 걸린 오래된 기사 (2026-12-02 묶음은 56%가 이런 기사였다). 발행일을 모르면 남긴다.
+  const fresh = (results || []).filter(
+    (r) => !Number.isFinite(r.pub_date_epoch) || r.pub_date_epoch >= sqliteUtcToMs(r.first_seen_at) - STALE_PUB_MS
+  );
+
+  return fresh.map((r) => ({
     id: r.article_id,
     collectedAt: formatKst(sqliteUtcToMs(r.first_seen_at)),
     publishedAt: formatKst(r.pub_date_epoch),
