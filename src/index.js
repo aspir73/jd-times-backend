@@ -6,6 +6,7 @@ import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
 import { backfillOriginalLinks, isDailyExportRun, sendDailyExport } from './dailyExport.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
+import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
 
 /**
  * 매시 정각 Cron (wrangler.toml crons와 같은 문자열이어야 함).
@@ -931,7 +932,17 @@ export default {
         new Date(event.scheduledTime).getUTCHours() === 21 &&
         new Date(event.scheduledTime).getUTCMinutes() === 0;
       if (!isRedundantHourlyOverlap) {
-        ctx.waitUntil(runScheduledArchive(env));
+        // 07:30 KST 이후 아침 수집에서는 오늘 CEO 보고 기사를 Today News 스크랩 + 북마크로 자동 등록
+        const autoPick = isCeoAutoPickRun(event);
+        ctx.waitUntil(
+          runScheduledArchive(env).then(() =>
+            autoPick
+              ? importCeoPicks(env, { now: event.scheduledTime })
+                  .then((r) => console.log('[cron] CEO 보고 자동 스크랩:', JSON.stringify(r)))
+                  .catch((err) => console.log('[cron] CEO 보고 자동 스크랩 실패:', String(err?.message || err)))
+              : undefined
+          )
+        );
       }
     }
   },
