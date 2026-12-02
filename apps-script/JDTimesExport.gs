@@ -1,7 +1,7 @@
 /**
  * JD Times → 구글 시트 내보내기 (Google Apps Script 웹 앱)
  *
- * 매일 07:00(KST) JD Times 백엔드(Cloudflare Worker)가 지난 24시간 수집 기사를 이 웹 앱으로 POST하면,
+ * 매일 06:30(KST) JD Times 백엔드(Cloudflare Worker)가 지난 24시간 수집 기사를 이 웹 앱으로 POST하면,
  * 내 드라이브의 "JD Times 수집 기사" 스프레드시트에 월별 탭(예: 2026-11)으로 한 줄씩 추가한다.
  * "CEO 보고" 탭도 함께 만들어 두며, 여기에는 CEO 보고용으로 선정된 기사가 기록된다.
  *

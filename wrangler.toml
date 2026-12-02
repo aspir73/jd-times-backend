@@ -27,13 +27,16 @@ command = "node scripts/deploy-guard.mjs"
 
 # 4. Cron 트리거
 # - 매시 정각: 3의 배수 시(UTC)에는 전체 피드 수집, 나머지 시각에는 원문 링크 변환만
-# - 오전 7~10시 KST(=22:00~00:30 UTC, 30분마다): Today News 마감 직전이라 더 자주 수집
-#   (00:00 UTC는 3시간마다 수집과 겹치므로 30분 간격은 22~23시 + 00:30만 따로 둔다)
+# - 오전 6시30분~10시 KST(=21:30~00:30 UTC, 30분마다): Today News 마감 직전이라 더 자주 수집
+#   (21:00 UTC는 3시간마다 수집과 겹치므로 — 21도 00처럼 3의 배수 시 — src/index.js에서 그 발화만
+#    건너뛴다. 00:00 UTC도 같은 이유로 이 범위에 안 넣고 30분 간격은 21~23시 + 00:30만 따로 둔다)
+# - 21:30 UTC(=오전 6시30분 KST) 발화는 구글 시트 내보내기(src/dailyExport.js)도 겸한다
+#   (매일 07:00 KST에 도는 CEO 보고 선정 작업이 시트를 읽기 전에 여유 있게 끝내두기 위함)
 # - 매일 01:00 UTC(=오전 10시 KST): 마지막 수집 + 보안/LG전자 피드 스크랩·북마크 리셋
-#   (무료 플랜은 계정당 Cron 5개 제한 — 변환 전용 Cron을 따로 둘 수 없어 합침)
+#   (무료 플랜은 계정당 Cron 5개 제한 — 모두 사용 중이라 새 Cron을 추가하지 않고 기존 Cron에 합침)
 #   → 마감 시각을 바꾸면 src/index.js의 scheduled()와 양쪽 digestDate.js의 DIGEST_CUTOFF_HOUR도 함께 바꿀 것
 [triggers]
-crons = ["0 * * * *", "*/30 22-23 * * *", "30 0 * * *", "0 1 * * *"]
+crons = ["0 * * * *", "*/30 21-23 * * *", "30 0 * * *", "0 1 * * *"]
 
 # 5. (선택, Workers 유료 플랜 전용) CPU 시간 한도 상향
 # 무료 플랜은 요청당 CPU 10ms로 고정이라 이 설정이 적용되지 않음.
@@ -64,7 +67,7 @@ binding = "AI"
 #    - ADMIN_EMAILS: 이 이메일(쉼표로 여러 개)로 로그인하면 자동으로 어드민 + 승인 상태가 된다. 기존 단일 사용자 시절
 #      데이터(피드/읽음/스크랩)는 여기 적힌 이메일로 처음 로그인한 계정에 연결된다. 이메일은 개인정보라 secret으로 등록.
 # 설정: wrangler secret put ADMIN_EMAILS
-# 10. 매일 07시(KST) 구글 시트 내보내기 (src/dailyExport.js, Apps Script 코드는 apps-script/JDTimesExport.gs)
+# 10. 매일 06:30(KST) 구글 시트 내보내기 (src/dailyExport.js, Apps Script 코드는 apps-script/JDTimesExport.gs)
 #    - EXPORT_WEBHOOK_URL: Apps Script 웹 앱 배포 주소(…/exec), EXPORT_WEBHOOK_TOKEN: 스크립트의 SHARED_TOKEN과 같은 값
 #    - 둘 다 secret. 설정 안 하면 내보내기만 건너뛴다(수집·원문 링크 변환은 그대로 동작).
 #    - EXPORT_USER_ID(선택, vars): 이 사용자가 구독한 피드 기사만 내보냄. 기본 1(기존 소유자/어드민)

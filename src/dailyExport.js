@@ -1,11 +1,14 @@
 /**
- * 매일 07시(KST) 구글 시트 내보내기 + 그 준비 작업(수집 기사 원문 링크 변환).
+ * 매일 06:30(KST) 구글 시트 내보내기 + 그 준비 작업(수집 기사 원문 링크 변환).
+ *
+ * 06:30인 이유: 매일 07:00 KST에 외부 Claude 예약 작업이 이 시트를 읽어 CEO 보고 기사를 고른다
+ * (src/ceoReport.js 참고) — 그 전에 여유 있게(30분) 끝내두어야 막 수집된 기사가 빠지지 않는다.
  *
  * 흐름:
  *  1) 수집 Cron이 돌 때마다 backfillOriginalLinks()가 아직 변환 안 된 새 기사 링크를 NAS 릴레이로
  *     원문 주소로 바꿔 archived_articles.original_link에 저장한다 (무료 플랜은 한 번 실행에 외부 요청
  *     50개 제한이라 한 번에 조금씩만 — 하루 15회쯤 돌면서 하루치 수백 건을 따라잡는다).
- *  2) 07:00 KST Cron에서 sendDailyExport()가 지난 24시간 동안 처음 수집된 기사를 모아
+ *  2) 06:30 KST에 sendDailyExport()가 지난 24시간 동안 처음 수집된 기사를 모아
  *     Google Apps Script 웹 앱(EXPORT_WEBHOOK_URL)으로 보내고, 스크립트가 드라이브 시트에 줄을 추가한다.
  *
  * 설정(wrangler secret):
@@ -19,11 +22,11 @@ import { decodeGoogleNewsUrlViaNasOnly } from './utils/googleNewsDecoder.js';
 const MAX_DECODE_ATTEMPTS = 3;
 const DECODE_CONCURRENCY = 5;
 
-/** 07시 내보내기 대상인지: '*\/30 22-23 * * *' 중 22:00 UTC(=07:00 KST) 실행 */
+/** 06:30 내보내기 대상인지: '*\/30 21-23 * * *' 중 21:30 UTC(=06:30 KST) 실행 */
 export function isDailyExportRun(event) {
-  if (event.cron !== '*/30 22-23 * * *') return false;
+  if (event.cron !== '*/30 21-23 * * *') return false;
   const t = new Date(event.scheduledTime);
-  return t.getUTCHours() === 22 && t.getUTCMinutes() === 0;
+  return t.getUTCHours() === 21 && t.getUTCMinutes() === 30;
 }
 
 /**

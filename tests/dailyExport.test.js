@@ -48,10 +48,11 @@ function seed(db) {
 
 const END = Date.parse('2026-11-27T22:00:00Z');
 
-test('only the 22:00 UTC run of the morning cron exports', () => {
-  assert.equal(isDailyExportRun({ cron: '*/30 22-23 * * *', scheduledTime: Date.parse('2026-11-27T22:00:00Z') }), true);
-  assert.equal(isDailyExportRun({ cron: '*/30 22-23 * * *', scheduledTime: Date.parse('2026-11-27T22:30:00Z') }), false);
-  assert.equal(isDailyExportRun({ cron: '0 */3 * * *', scheduledTime: Date.parse('2026-11-27T21:00:00Z') }), false);
+test('only the 21:30 UTC (06:30 KST) run of the morning cron exports', () => {
+  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:30:00Z') }), true);
+  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:00:00Z') }), false);
+  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T22:00:00Z') }), false);
+  assert.equal(isDailyExportRun({ cron: '0 */3 * * *', scheduledTime: Date.parse('2026-11-27T21:30:00Z') }), false);
 });
 
 test('formatKst renders Korean time', () => {

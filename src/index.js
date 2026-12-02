@@ -907,7 +907,7 @@ export default {
         runScheduledArchive(env).then(() => resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES))
       );
     } else if (isDailyExportRun(event)) {
-      // 22:00 UTC = 오전 7시 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다.
+      // 21:30 UTC = 오전 6시30분 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다.
       ctx.waitUntil(
         runScheduledArchive(env)
           .then(() => sendDailyExport(env, { endMs: event.scheduledTime }))
@@ -923,8 +923,16 @@ export default {
           .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
       );
     } else {
-      // '0 * * * *' 중 3시간마다(종일), '*/30 22-23 * * *'·'30 0 * * *'(오전 7~10시 KST, 30분마다) 모두 수집만.
-      ctx.waitUntil(runScheduledArchive(env));
+      // '0 * * * *' 중 3시간마다(종일), '*/30 21-23 * * *'·'30 0 * * *'(오전 6시30분~10시 KST, 30분마다) 모두 수집만.
+      // 단, '*/30 21-23 * * *'의 21:00 UTC 발화는 건너뛴다 — 21도 3의 배수 시라 매시 정각(HOURLY_CRON) Cron이
+      // 같은 순간에 이미 전체 수집을 하므로(00:00 UTC를 이 범위에 안 넣은 것과 같은 이유), 중복 수집을 피한다.
+      const isRedundantHourlyOverlap =
+        event.cron === '*/30 21-23 * * *' &&
+        new Date(event.scheduledTime).getUTCHours() === 21 &&
+        new Date(event.scheduledTime).getUTCMinutes() === 0;
+      if (!isRedundantHourlyOverlap) {
+        ctx.waitUntil(runScheduledArchive(env));
+      }
     }
   },
 };
