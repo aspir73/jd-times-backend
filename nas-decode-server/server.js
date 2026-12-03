@@ -393,6 +393,17 @@ async function fetchArticleSummary(articleUrl) {
   }
 }
 
+/** 열린 프록시가 되지 않도록 https://news.google.com/rss/... 주소만 허용한다. 아니면 null */
+function parseGoogleNewsRssUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || u.hostname !== 'news.google.com' || !u.pathname.startsWith('/rss')) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 /** SHA-256으로 길이를 고정시킨 뒤 timingSafeEqual로 비교 — 토큰 길이/내용에 따른 타이밍 사이드채널 방지 */
 function checkAuth(req) {
   const header = req.headers['authorization'] || '';
@@ -408,6 +419,32 @@ const server = http.createServer(async (req, res) => {
   if (requestUrl.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  // 구글 뉴스 RSS 대리 수집: 구글이 Worker(Cloudflare IP)와 rss2json의 RSS 요청까지 막을 때 가정용 IP로 받아 준다
+  if (requestUrl.pathname === '/rss') {
+    if (!checkAuth(req)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
+      return;
+    }
+    const target = parseGoogleNewsRssUrl(requestUrl.searchParams.get('url'));
+    if (!target) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'ONLY_GOOGLE_NEWS_RSS_ALLOWED' }));
+      return;
+    }
+    try {
+      const upstream = await fetchWithRetry(target, { headers: BROWSER_HEADERS }, 2);
+      const body = await upstream.text();
+      res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/xml; charset=utf-8' });
+      res.end(body);
+    } catch (err) {
+      console.log(`[rss] 수집 실패: ${String(err)}`);
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'RSS_FETCH_FAILED', detail: String(err.message || err) }));
+    }
     return;
   }
 
@@ -455,4 +492,4 @@ if (IS_MAIN) {
   });
 }
 
-export { fetchArticleSummary, isPrivateIp };
+export { fetchArticleSummary, isPrivateIp, parseGoogleNewsRssUrl };

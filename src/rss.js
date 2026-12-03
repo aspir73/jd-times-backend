@@ -252,6 +252,43 @@ async function fallbackToStaleCache(env, feed, feedMeta) {
  * @param {{id, rss_url, title, category}} feed
  * @param {{RSS_CACHE: KVNamespace, RSS2JSON_API_KEY?: string}} env
  */
+const DECODE_PROXY_URL_KV_KEY = 'system:decode_proxy_url';
+const NAS_RSS_TIMEOUT_MS = 10000;
+
+/**
+ * NAS 릴레이의 /rss 경로로 구글 뉴스 RSS를 받는다. 릴레이 주소는 링크 변환과 같은 KV 키(…/decode)에서
+ * 경로만 /rss로 바꿔 쓴다. 구글 뉴스가 아닌 주소, 릴레이 미설정·장애, <rss가 아닌 응답이면 null.
+ * 성공하면 직접 수집과 같은 캐시 키에 저장해 두어 이후 장애 때 만료 캐시 폴백에도 쓰인다.
+ * @returns {Promise<string|null>} RSS XML
+ */
+export async function fetchRssViaNasRelay(rssUrl, env) {
+  try {
+    if (!env.RSS_CACHE || new URL(rssUrl).hostname !== 'news.google.com') return null;
+    const base = await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY);
+    if (!base) return null;
+    const relay = new URL(base);
+    relay.pathname = relay.pathname.replace(/\/decode\/?$/, '') + '/rss';
+    relay.search = '';
+    relay.searchParams.set('url', rssUrl);
+    const res = await fetchWithTimeout(
+      relay.toString(),
+      { headers: env.DECODE_PROXY_TOKEN ? { Authorization: `Bearer ${env.DECODE_PROXY_TOKEN}` } : {} },
+      NAS_RSS_TIMEOUT_MS
+    );
+    if (!res.ok) {
+      console.log('[rss] NAS 릴레이 실패, status:', res.status);
+      return null;
+    }
+    const xml = await res.text();
+    if (!/<rss[\s>]/.test(xml.slice(0, 500))) return null;
+    await writeCacheEntry(env.RSS_CACHE, await rssCacheKey('rss', rssUrl), { xml, fetchedAt: Date.now() });
+    return xml;
+  } catch (err) {
+    console.log('[rss] NAS 릴레이 예외:', String(err?.message || err));
+    return null;
+  }
+}
+
 export async function fetchArticlesForFeed(feed, env, force = false) {
   const feedMeta = { id: feed.id, title: feed.title, category: feed.category };
 
@@ -264,6 +301,11 @@ export async function fetchArticlesForFeed(feed, env, force = false) {
       if (isFreshEntry(freshRss2json)) return parseRss2JsonItems(freshRss2json.items, feedMeta);
     }
   }
+
+  // 0차: 구글 뉴스 주소는 NAS 릴레이(가정용 IP)로 먼저 받는다. 구글이 Worker(Cloudflare IP)의 RSS 요청과
+  // rss2json까지 막는 일이 생겨서(2026-12-03, 새로 추가한 피드는 어느 경로로도 못 받음) 추가했다.
+  const viaNas = await fetchRssViaNasRelay(feed.rss_url, env);
+  if (viaNas) return parseRssItems(viaNas, feedMeta);
 
   try {
     // 신선한 캐시가 없다고 이미 확인했으니(또는 force) 항상 실시간으로 시도
