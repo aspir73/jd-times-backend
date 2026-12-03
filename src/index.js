@@ -7,10 +7,11 @@ import { computeEmbeddings } from './utils/embeddings.js';
 import { backfillOriginalLinks, isDailyExportRun, sendDailyExport } from './dailyExport.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
+import { isHourlyCollectRun } from './collectSchedule.js';
 
 /**
  * 매시 정각 Cron (wrangler.toml crons와 같은 문자열이어야 함).
- * 3의 배수 시(UTC)에는 예전 '0 *\/3 * * *'처럼 전체 수집, 나머지 시각에는 원문 링크 변환만 한다.
+ * 시간대표(src/collectSchedule.js — 평일 낮은 매시, 그 밖은 3시간마다)에 든 시각에는 전체 수집, 나머지 시각에는 원문 링크 변환만 한다.
  * (무료 플랜은 계정당 Cron 5개 제한이라 변환 전용 Cron을 따로 둘 수 없어 하나로 합침)
  */
 const HOURLY_CRON = '0 * * * *';
@@ -915,8 +916,8 @@ export default {
           .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
           .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
       );
-    } else if (event.cron === HOURLY_CRON && new Date(event.scheduledTime).getUTCHours() % 3 !== 0) {
-      // 3의 배수가 아닌 매시 정각 — 수집 없이 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
+    } else if (event.cron === HOURLY_CRON && !isHourlyCollectRun(event.scheduledTime)) {
+      // 시간대표(src/collectSchedule.js)에서 수집하지 않는 매시 정각 — 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
       // 수집 Cron 안의 변환 몫(피드 수에 따라 20건 안팎)만으로는 하루 수집량(150건+)을 못 따라가서 추가.
       ctx.waitUntil(
         backfillOriginalLinks(env, DECODE_ONLY_BUDGET)
@@ -924,7 +925,7 @@ export default {
           .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
       );
     } else {
-      // '0 * * * *' 중 3시간마다(종일), '*/30 21-23 * * *'·'30 0 * * *'(오전 6시30분~10시 KST, 30분마다) 모두 수집만.
+      // '0 * * * *' 중 시간대표의 수집 시각(평일 낮 매시, 그 밖 3시간마다), '*/30 21-23 * * *'·'30 0 * * *'(오전 6시30분~10시 KST, 30분마다) 모두 수집만.
       // 단, '*/30 21-23 * * *'의 21:00 UTC 발화는 건너뛴다 — 21도 3의 배수 시라 매시 정각(HOURLY_CRON) Cron이
       // 같은 순간에 이미 전체 수집을 하므로(00:00 UTC를 이 범위에 안 넣은 것과 같은 이유), 중복 수집을 피한다.
       const isRedundantHourlyOverlap =
