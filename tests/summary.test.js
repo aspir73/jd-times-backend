@@ -41,6 +41,7 @@ test('cleanArticleSummary drops short/non-string values and caps length', () => 
 test('backfill stores the relay summary; re-collection with an empty RSS summary keeps it', async () => {
   const db = fakeD1();
   db.sqlite.exec(`INSERT INTO feeds (id, title, type, rss_url, category) VALUES (1, '보안', 'GOOGLE_KEYWORD', 'https://news.google.com/rss/search?q=a', '보안')`);
+  db.sqlite.exec(`INSERT INTO user_feeds (user_id, feed_id, title, category) VALUES (1, 1, '보안', '보안')`);
   const link = 'https://news.google.com/rss/articles/CBMi1?oc=5';
   await upsertArchivedArticles(db, [{ articleId: 'a1', feedId: 1, title: '기사', link, summary: '' }]);
 

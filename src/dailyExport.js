@@ -34,22 +34,32 @@ export function isDailyExportRun(event) {
 }
 
 /**
- * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장. 오래된 것부터(최근 2일 안) limit건.
+ * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장. 오래된 것부터 limit건.
  * 실패하면 decode_attempts만 올리고, 3번 실패한 기사는 더 시도하지 않는다.
+ *
+ * 대상은 06:30 시트 내보내기에 실제로 들어갈 기사로 한정한다 (변환 용량이 하루 수집량보다 작기 때문 —
+ * 2026-12-03 평일 낮 매시 수집으로 바꾼 뒤 변환 전용 실행이 줄어 600건 넘게 밀렸다):
+ *  - 내보내기 사용자(EXPORT_USER_ID, 기본 1)가 구독한 피드의 기사만 (다른 사용자 피드는 시트에 안 들어감)
+ *  - 최근 26시간 안에 수집된 기사만 (내보내기 범위 24시간 + 여유)
+ *  - 수집 시점보다 3일 넘게 앞서 발행된 기사는 제외 (내보내기에서도 빠지는 STALE_PUB_MS 기준, 발행일 모르면 포함)
  * @returns {Promise<{tried:number, decoded:number}>}
  */
 export async function backfillOriginalLinks(env, limit) {
   if (!limit || limit <= 0) return { tried: 0, decoded: 0 };
+  const userId = Number(env.EXPORT_USER_ID || 1);
   const { results } = await env.DB.prepare(
     `SELECT article_id, link, title FROM archived_articles
       WHERE original_link IS NULL
         AND decode_attempts < ?
-        AND first_seen_at >= datetime('now', '-2 days')
+        AND first_seen_at >= datetime('now', '-26 hours')
         AND link LIKE 'https://news.google.com/%'
+        AND feed_id IN (SELECT feed_id FROM user_feeds WHERE user_id = ?)
+        AND (pub_date_epoch IS NULL OR pub_date_epoch = 0
+             OR pub_date_epoch >= (CAST(strftime('%s', first_seen_at) AS INTEGER) * 1000 - ?))
       ORDER BY first_seen_at ASC
       LIMIT ?`
   )
-    .bind(MAX_DECODE_ATTEMPTS, limit)
+    .bind(MAX_DECODE_ATTEMPTS, userId, STALE_PUB_MS, limit)
     .all();
   if (!results?.length) return { tried: 0, decoded: 0 };
 

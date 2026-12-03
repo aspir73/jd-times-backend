@@ -106,7 +106,8 @@ test('backfill decodes pending links, counts attempts, gives up after 3 failures
   const db = fakeD1();
   seed(db);
   db.sqlite.exec(`UPDATE archived_articles SET first_seen_at = datetime('now', '-1 hours')`);
-  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL`);
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, pub_date_epoch = NULL`);
+  db.sqlite.exec(`INSERT INTO user_feeds (user_id, feed_id, title, category) VALUES (1, 2, '남의피드', '기타')`);
 
   const realFetch = globalThis.fetch;
   // NAS 릴레이 흉내: CBMi3 은 항상 실패, 나머지는 원문 주소 반환
@@ -131,6 +132,31 @@ test('backfill decodes pending links, counts attempts, gives up after 3 failures
     assert.deepEqual({ ...failed }, { original_link: null, decode_attempts: 3 });
     assert.deepEqual(await backfillOriginalLinks(env, 10), { tried: 0, decoded: 0 }); // 3번 실패하면 포기
     assert.deepEqual(await backfillOriginalLinks(env, 0), { tried: 0, decoded: 0 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('backfill only targets fresh articles from the export user feeds collected in the last 26 hours', async () => {
+  const db = fakeD1();
+  seed(db);
+  const now = Date.now();
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, first_seen_at = datetime('now', '-1 hours'), pub_date_epoch = ${now - 3600e3}`);
+  db.sqlite.exec(`UPDATE archived_articles SET pub_date_epoch = ${now - 5 * 86400e3} WHERE article_id = 'a-in1'`); // 5일 전 발행 → 제외
+  db.sqlite.exec(`UPDATE archived_articles SET first_seen_at = datetime('now', '-30 hours') WHERE article_id = 'a-old'`); // 26시간 밖 → 제외
+  db.sqlite.exec(`UPDATE archived_articles SET pub_date_epoch = NULL WHERE article_id = 'a-edge'`); // 발행일 모름 → 포함
+  const asked = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const n = new URL(url).searchParams.get('url').match(/CBMi(\d+)/)[1];
+    asked.push(n);
+    return Response.json({ url: `https://news.example.com/${n}` });
+  };
+  const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
+  try {
+    assert.deepEqual(await backfillOriginalLinks(env, 10), { tried: 2, decoded: 2 });
+    // b-other(다른 사용자 피드)·a-in1(5일 전 발행)·a-old(26시간 밖)는 건너뛴다
+    assert.deepEqual(asked.sort(), ['3', '4']);
   } finally {
     globalThis.fetch = realFetch;
   }
