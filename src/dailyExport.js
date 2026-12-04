@@ -152,6 +152,33 @@ function msToSqliteUtc(ms) {
   return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 }
 
+function isGoogleNewsLink(link) {
+  return /^https?:\/\/news\.google\.com\//i.test(link || '');
+}
+
+/** 사이트 소개문 판별에 쓰는 기간 */
+const BOILERPLATE_WINDOW_MS = 14 * 24 * 3600 * 1000;
+
+/**
+ * 기사 내용이 아니라 언론사 사이트 소개문인 설명들 ('언론사\u0000설명' 집합).
+ * 일부 언론사는 모든 기사 페이지에 같은 og:description(예: "연합뉴스 한민족센터는 동포 관련 뉴스와…")을 넣는다.
+ * 기준: 최근 14일 동안 같은 언론사의 서로 다른 제목 기사 3건 이상에 똑같이 붙은 설명.
+ * 2건은 제외한다 — 같은 기사를 제목만 고쳐 다시 올린 경우가 흔하고 그때 설명은 진짜 요약이다(12/5 실측).
+ * 같은 언론사로 한정하는 이유: 통신사 기사를 받아쓴 여러 매체는 첫 문장이 같아도 진짜 요약이다.
+ */
+export async function getBoilerplateSummaries(db, endMs) {
+  const { results } = await db
+    .prepare(
+      `SELECT source, summary FROM archived_articles
+        WHERE first_seen_at >= ? AND first_seen_at < ? AND summary IS NOT NULL AND length(summary) >= 20
+        GROUP BY source, summary
+       HAVING COUNT(DISTINCT title) >= 3`
+    )
+    .bind(msToSqliteUtc(endMs - BOILERPLATE_WINDOW_MS), msToSqliteUtc(endMs))
+    .all();
+  return new Set((results || []).map((r) => `${r.source || ''}\u0000${r.summary}`));
+}
+
 /**
  * [endMs-24h, endMs) 동안 처음 수집된 기사 중, userId가 구독한 피드의 기사 목록 (오래된 순).
  * 피드 이름·카테고리는 그 사용자가 붙인 이름을 쓴다.
@@ -178,6 +205,8 @@ export async function getDailyExportRows(db, { userId, endMs }) {
     (r) => !Number.isFinite(r.pub_date_epoch) || r.pub_date_epoch >= sqliteUtcToMs(r.first_seen_at) - STALE_PUB_MS
   );
 
+  const boilerplate = await getBoilerplateSummaries(db, endMs);
+
   return fresh.map((r) => ({
     id: r.article_id,
     collectedAt: formatKst(sqliteUtcToMs(r.first_seen_at)),
@@ -187,9 +216,13 @@ export async function getDailyExportRows(db, { userId, endMs }) {
     source: r.source || '',
     title: r.title || '',
     link: r.original_link || r.link,
-    linkIsOriginal: !!r.original_link,
+    // 구글 뉴스를 거치지 않는 피드(예: 삼성 뉴스룸 RSS)는 처음부터 원문 주소라 변환 없이도 원문이다
+    linkIsOriginal: !!r.original_link || !isGoogleNewsLink(r.link),
     // 예전에 저장된 '제목&nbsp;&nbsp;언론사'(구글 뉴스 RSS의 가짜 요약)나 제목만 반복한 설명은 빈 칸으로 보낸다
-    summary: summaryUnlessTitle(extractSummary(r.summary, r.title, r.source), r.title).slice(0, 500),
+    // 같은 언론사 여러 기사에 똑같이 붙은 설명(사이트 소개문)도 빈 칸으로 보낸다
+    summary: boilerplate.has(`${r.source || ''}\u0000${r.summary || ''}`)
+      ? ''
+      : summaryUnlessTitle(extractSummary(r.summary, r.title, r.source), r.title).slice(0, 500),
   }));
 }
 

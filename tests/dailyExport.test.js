@@ -105,6 +105,30 @@ test('export blanks fake summaries (google "title&nbsp;&nbsp;source") and keeps 
   assert.equal(rows[1].summary, '삼성전자가 스마트싱스 기기 보안 업데이트를 이번 주부터 배포한다고 밝혔다.');
 });
 
+test('export marks non-Google links as original and blanks a site-wide boilerplate description', async () => {
+  const db = fakeD1();
+  seed(db);
+  const s = db.sqlite;
+  s.exec(`UPDATE archived_articles SET summary = '이 기사는 AI 모델의 새로운 취약점이 공개됐다는 내용을 다룬다.' WHERE article_id = 'a-in1'`);
+  // 삼성 뉴스룸처럼 처음부터 원문 주소인 기사 (original_link 없음)
+  s.prepare(`INSERT INTO archived_articles (article_id, feed_id, feed_title, title, link, source, category, pub_date, pub_date_epoch, summary, first_seen_at)
+    VALUES (?, 1, '보안', ?, ?, ?, '보안', '', ?, ?, ?)`).run(
+    'n-1', '삼성 뉴스룸 발표', 'https://news.samsung.com/kr/abc', '삼성 뉴스룸', Date.parse('2026-11-27T03:00:00Z'), '삼성전자가 새 서비스를 공개했다고 밝혔다. 자세한 내용은 본문에.', '2026-11-27 04:00:00');
+  // 같은 언론사의 다른 기사 세 건에 똑같은 사이트 소개문
+  const boiler = '연합뉴스 한민족센터는 동포 관련 뉴스와 정보를 통해 동포사회의 목소리를 반영합니다.';
+  for (const [id, title, seen] of [['y-1', '동포 기사 1', '2026-11-27 05:00:00'], ['y-2', '동포 기사 2', '2026-11-20 05:00:00'], ['y-3', '동포 기사 3', '2026-11-18 05:00:00']]) {
+    s.prepare(`INSERT INTO archived_articles (article_id, feed_id, feed_title, title, link, source, category, pub_date, pub_date_epoch, summary, first_seen_at, original_link)
+      VALUES (?, 1, '보안', ?, ?, '연합뉴스', '보안', '', ?, ?, ?, ?)`).run(id, title, GOOGLE(id), Date.parse(seen.replace(' ', 'T') + 'Z'), boiler, seen, `https://www.yna.co.kr/${id}`);
+  }
+  const rows = await getDailyExportRows(db, { userId: 1, endMs: END });
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId['n-1'].linkIsOriginal, true);
+  assert.equal(byId['n-1'].link, 'https://news.samsung.com/kr/abc');
+  assert.equal(byId['a-in2'].linkIsOriginal, false); // 변환 못 한 구글 뉴스 링크는 그대로 N
+  assert.equal(byId['y-1'].summary, ''); // 사이트 소개문 → 빈 칸
+  assert.match(byId['a-in1'].summary, /AI 모델의 새로운 취약점/); // 진짜 요약은 유지
+});
+
 test('backfill decodes pending links, counts attempts, gives up after 3 failures', async () => {
   const db = fakeD1();
   seed(db);
