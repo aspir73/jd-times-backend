@@ -116,6 +116,32 @@ test('relay outlet feeds: RSS and Atom parsing, 48h window, newest first, domain
   assert.equal(parseOutletBatchBody(JSON.stringify({ urls: Array(21).fill('https://www.wired.com/feed/rss') })), null);
 });
 
+test('relay clien board: list HTML → items, skips notices/rumors/old posts, only the news board URL', async () => {
+  const { parseClienBoard, isClienBoardUrl } = await import('../nas-decode-server/server.js');
+  const now = Date.parse('2026-12-05T12:00:00+09:00');
+  const row = (cls, sn, title, ts) => `<div class="list_item ${cls}" data-role="list-row">
+    <a class="list_subject" href="/service/board/news/${sn}?od=T31&amp;po=0&amp;category=0&amp;groupCd=" data-role="cut-string">
+      <span class="subject_fixed" data-role="list-title-text" title="${title}">${title}</span></a>
+    <div class="list_time"><span class="time popover">12-04<span class="timestamp">${ts}</span></span></div></div>`;
+  const html = [
+    row('notice', 1, '공지사항', '2026-12-05 09:00:00'),
+    row('symph_row  ', 19302581, '메타, AI 기기 &#039;뮤즈 참&#039; 판매 기대 이상', '2026-12-04 19:48:51'),
+    row('symph_row  ', 19302545, '[루머] 애플 20주년 아이폰', '2026-12-04 17:47:00'),
+    row('symph_row  ', 19300000, '오래된 글', '2026-12-02 10:00:00'),
+  ].join('\n');
+  assert.deepEqual(parseClienBoard(html, { now }), [
+    {
+      title: "메타, AI 기기 '뮤즈 참' 판매 기대 이상",
+      link: 'https://www.clien.net/service/board/news/19302581',
+      pubDate: '2026-12-04T10:48:51.000Z',
+      summary: '',
+    },
+  ]);
+  assert.equal(isClienBoardUrl('https://www.clien.net/service/board/news'), true);
+  assert.equal(isClienBoardUrl('https://www.clien.net/service/board/park'), false);
+  assert.equal(isClienBoardUrl('https://www.clien.net/service/board/news?po=1'), false);
+});
+
 test('worker outlet batch: one relay request for many outlet feeds, per-feed results, relay down → all failed', async () => {
   const { fetchOutletFeedsViaNas, isGoogleNewsFeed } = await import('../src/rss.js');
   assert.equal(isGoogleNewsFeed({ rss_url: 'https://news.google.com/rss/search?q=a' }), true);

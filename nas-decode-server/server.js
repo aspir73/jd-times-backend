@@ -18,6 +18,8 @@
  *   → {"results": [{"url": 원문|null, "summary"?: 설명}, ...]} (요청 순서 그대로).
  * 외신 RSS 일괄 수집: POST /rss-batch  본문 {"urls": [...허용 도메인 매체 RSS 최대 20개]}
  *   → {"results": [{url, ok, items:[{title, link, pubDate, summary}]}]} (NAS가 RSS/Atom을 해석해 최근 48시간·30건만)
+ *   클리앙 '새로운소식' 게시판(https://www.clien.net/service/board/news)은 RSS가 없어 목록 HTML을 해석한다
+ *   (3시간에 한 번만 실제로 받고 그 사이엔 저장해 둔 목록, 403이면 12시간 쉼).
  *
  *   Worker 무료 플랜은 실행당 외부 요청 50개 제한이라 1건씩 물으면 하루 수집량을 못 따라간다(2026-12-04 실측 원문 63%).
  *   요청 1번에 여러 건을 묶어 용량을 늘린다. 구글에 한꺼번에 몰리지 않도록 동시에 BATCH_CONCURRENCY건씩만 처리한다.
@@ -494,6 +496,7 @@ const OUTLET_RSS_DOMAINS = [
   'the-ambient.com', 'staceyoniot.com', 'aibusiness.com', 'the-decoder.com',
   'infoworld.com', 'cloudcomputing-news.net', 'darkreading.com', 'thehackernews.com', 'feedburner.com',
   'samsung.com',
+  'clien.net', // 게시판 목록 HTML만 (CLIEN_NEWS_BOARD_URL) — 아래 클리앙 처리 참고
 ];
 const OUTLET_BATCH_MAX_URLS = 20;
 const OUTLET_CONCURRENCY = 5;
@@ -565,9 +568,85 @@ export function parseOutletFeed(xml, { now = Date.now(), maxItems = OUTLET_MAX_I
     .map(({ _ms, ...rest }) => rest);
 }
 
+// ───────── 클리앙 '새로운소식' 게시판 (2026-12-05) ─────────
+// 클리앙은 RSS가 없어 게시판 첫 페이지(글 약 30개, 하루 수십 건)를 해석한다.
+// 클리앙은 잦은 접속·해외 IP를 403으로 막으므로(2026-12-05 PC IP가 몇 번의 확인 접속만으로 막혔다)
+// 실제 접속은 CLIEN_MIN_INTERVAL_MS에 한 번만 하고, 그 사이 요청엔 저장해 둔 목록을 준다. 403이면 CLIEN_BLOCK_BACKOFF_MS 동안 쉰다.
+// robots.txt는 /service/board/ 를 허용한다(쿼리 붙은 주소는 금지 → 쿼리 없는 주소만 받는다).
+export const CLIEN_NEWS_BOARD_URL = 'https://www.clien.net/service/board/news';
+const CLIEN_MIN_INTERVAL_MS = 3 * 3600 * 1000;
+const CLIEN_BLOCK_BACKOFF_MS = 12 * 3600 * 1000;
+const clienCache = { items: null, fetchedAt: 0, blockedUntil: 0 };
+
+export function isClienBoardUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.hostname === 'www.clien.net' && u.pathname.replace(/\/$/, '') === '/service/board/news' && !u.search;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 게시판 목록 HTML → 글 목록. 공지·홍보·차단 글(list_item notice/hongbo/blocked)과 [루머] 글은 뺀다.
+ * 올린 시각은 KST('YYYY-MM-DD HH:mm:ss')라 +09:00으로 해석한다. 목록엔 본문이 없어 summary는 빈 값.
+ */
+export function parseClienBoard(html, { now = Date.now(), maxItems = OUTLET_MAX_ITEMS, maxAgeHours = OUTLET_MAX_AGE_HOURS } = {}) {
+  const items = [];
+  for (const row of html.split(/class="list_item symph_row\b/).slice(1)) {
+    const href = row.match(/class="list_subject"[^>]*href="(\/service\/board\/news\/(\d+))[^"]*"/);
+    const titleRaw = row.match(/data-role="list-title-text"[^>]*title="([^"]*)"/);
+    if (!href || !titleRaw) continue;
+    const title = decodeAllEntities(titleRaw[1]).replace(/\s+/g, ' ').trim();
+    if (!title || /^\[루머\]/.test(title)) continue;
+    const ts = row.match(/class="timestamp">\s*(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/);
+    const ms = ts ? Date.parse(`${ts[1]}T${ts[2]}+09:00`) : NaN;
+    if (Number.isFinite(ms) && now - ms > maxAgeHours * 3600 * 1000) continue;
+    items.push({
+      title,
+      link: `https://www.clien.net/service/board/news/${href[2]}`,
+      pubDate: Number.isFinite(ms) ? new Date(ms).toISOString() : '',
+      summary: '',
+    });
+  }
+  return items.slice(0, maxItems);
+}
+
+async function fetchClienBoard(rawUrl, now = Date.now()) {
+  const cached = () => ({ url: rawUrl, ok: true, items: clienCache.items, cached: true });
+  if (now < clienCache.blockedUntil) return clienCache.items ? cached() : { url: rawUrl, ok: false, error: 'CLIEN_BACKOFF' };
+  if (clienCache.items && now - clienCache.fetchedAt < CLIEN_MIN_INTERVAL_MS) return cached();
+  try {
+    const res = await fetchWithTimeout(CLIEN_NEWS_BOARD_URL, { headers: BROWSER_HEADERS, redirect: 'manual' });
+    if (!res.ok) {
+      if (res.status === 403 || res.status === 429) clienCache.blockedUntil = now + CLIEN_BLOCK_BACKOFF_MS;
+      // 실패한 시각도 기록해 다음 접속은 다시 3시간 뒤에 (실패 직후 연달아 두드리지 않게)
+      clienCache.fetchedAt = now;
+      console.log(`[clien] HTTP ${res.status}${res.status === 403 ? ' — 12시간 쉼' : ''}`);
+      return clienCache.items ? cached() : { url: rawUrl, ok: false, status: res.status, error: `HTTP_${res.status}` };
+    }
+    const html = await res.text();
+    const items = parseClienBoard(html, { now });
+    clienCache.fetchedAt = now;
+    if (!items.length && !/list_item symph_row/.test(html)) {
+      console.log('[clien] 게시판 목록을 찾지 못함 (페이지 구조 변경?)');
+      return clienCache.items ? cached() : { url: rawUrl, ok: false, error: 'CLIEN_PARSE_FAILED' };
+    }
+    clienCache.items = items;
+    console.log(`[clien] 게시판 ${items.length}건`);
+    return { url: rawUrl, ok: true, items };
+  } catch (err) {
+    clienCache.fetchedAt = now;
+    return clienCache.items ? cached() : { url: rawUrl, ok: false, error: String(err.message || err).slice(0, 120) };
+  }
+}
+
 /** 허용 도메인 매체 RSS 하나를 받아 해석. 실패해도 예외 대신 {ok:false} */
 async function fetchOutletFeed(rawUrl) {
+  if (isClienBoardUrl(rawUrl)) return fetchClienBoard(rawUrl);
   if (!isAllowedOutletUrl(rawUrl)) return { url: rawUrl, ok: false, error: 'HOST_NOT_ALLOWED' };
+  // clien.net은 위 게시판 주소만 받는다 (다른 클리앙 주소로 접속을 늘리지 않게)
+  if (/(^|\.)clien\.net$/i.test(new URL(rawUrl).hostname)) return { url: rawUrl, ok: false, error: 'HOST_NOT_ALLOWED' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OUTLET_TIMEOUT_MS);
   try {
