@@ -400,3 +400,89 @@ export function parseRssItems(xmlText, feedMeta = {}) {
     };
   });
 }
+
+// ───────────────────────── 외신 매체 RSS (NAS 일괄 수집) ─────────────────────────
+
+/** 구글 뉴스 검색 피드인지 (아니면 매체 자체 RSS — 삼성 뉴스룸, The Verge 등) */
+export function isGoogleNewsFeed(feed) {
+  try {
+    return new URL(feed.rss_url).hostname === 'news.google.com';
+  } catch {
+    return false;
+  }
+}
+
+const OUTLET_BATCH_SIZE = 20; // NAS 릴레이 /rss-batch 상한
+const OUTLET_BATCH_TIMEOUT_MS = 45000;
+
+/**
+ * 매체 자체 RSS 피드 여러 개를 NAS 릴레이 POST /rss-batch로 한꺼번에 받는다 (요청 1번에 최대 20개).
+ * 무료 플랜의 실행당 외부 요청 50개 제한 때문에 매체마다 따로 받지 않는다. NAS가 RSS/Atom을 해석해
+ * 최근 48시간·피드당 30건만 돌려주므로 Worker의 CPU 부담도 작다.
+ * @returns {Promise<Map<number, {ok:true, items:Array}|{ok:false, error:string}>>} feed.id → 결과.
+ *   릴레이 미설정·장애면 모든 피드가 {ok:false}.
+ */
+export async function fetchOutletFeedsViaNas(feeds, env) {
+  const out = new Map();
+  const fail = (list, error) => list.forEach((f) => out.set(f.id, { ok: false, error }));
+  const base = env.RSS_CACHE ? await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY).catch(() => null) : null;
+  if (!base) {
+    fail(feeds, 'NAS_RELAY_NOT_CONFIGURED');
+    return out;
+  }
+  const relay = new URL(base);
+  relay.pathname = '/rss-batch';
+  relay.search = '';
+
+  for (let i = 0; i < feeds.length; i += OUTLET_BATCH_SIZE) {
+    const chunk = feeds.slice(i, i + OUTLET_BATCH_SIZE);
+    try {
+      const res = await fetchWithTimeout(
+        relay.toString(),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(env.DECODE_PROXY_TOKEN ? { Authorization: `Bearer ${env.DECODE_PROXY_TOKEN}` } : {}),
+          },
+          body: JSON.stringify({ urls: chunk.map((f) => f.rss_url) }),
+        },
+        OUTLET_BATCH_TIMEOUT_MS
+      );
+      if (!res.ok) {
+        fail(chunk, `NAS_RSS_BATCH_${res.status}`);
+        continue;
+      }
+      const data = await res.json();
+      if (!Array.isArray(data?.results) || data.results.length !== chunk.length) {
+        fail(chunk, 'NAS_RSS_BATCH_BAD_RESPONSE');
+        continue;
+      }
+      chunk.forEach((feed, idx) => {
+        const r = data.results[idx];
+        if (!r?.ok || !Array.isArray(r.items)) {
+          out.set(feed.id, { ok: false, error: String(r?.error || 'FAILED') });
+          return;
+        }
+        out.set(feed.id, {
+          ok: true,
+          items: r.items
+            .filter((it) => it && typeof it.title === 'string' && /^https?:\/\//.test(it.link || ''))
+            .map((it) => ({
+              title: it.title,
+              link: it.link,
+              pubDate: it.pubDate || '',
+              source: feed.title || '', // 매체 RSS는 피드 이름이 곧 언론사 (예: The Verge)
+              category: feed.category || '일반',
+              feedId: feed.id,
+              feedTitle: feed.title || '',
+              summary: extractSummary(it.summary || '', it.title, feed.title),
+            })),
+        });
+      });
+    } catch (err) {
+      fail(chunk, `NAS_RSS_BATCH_ERROR: ${String(err?.message || err).slice(0, 80)}`);
+    }
+  }
+  return out;
+}

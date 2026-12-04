@@ -83,3 +83,74 @@ test('relay batch: body validation (1~20 string urls) and ordered concurrency-li
   assert.deepEqual(out, [0, 10, 20, 30, 40, 50]);
   assert.equal(peak, 2);
 });
+
+test('relay outlet feeds: RSS and Atom parsing, 48h window, newest first, domain allowlist', async () => {
+  const { parseOutletFeed, isAllowedOutletUrl, parseOutletBatchBody } = await import('../nas-decode-server/server.js');
+  const now = Date.parse('2026-12-05T00:00:00Z');
+  const rss = `<?xml version="1.0"?><rss><channel>
+    <item><title><![CDATA[Older &amp; kept]]></title><link>https://www.macrumors.com/a</link><pubDate>Thu, 04 Dec 2026 01:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Apple this week <b>adjusted</b> prices.</p>]]></description></item>
+    <item><title>Newest - with dash</title><link>https://www.macrumors.com/b</link><pubDate>Thu, 04 Dec 2026 21:00:00 GMT</pubDate>
+      <description>&lt;p&gt;Escaped &amp;amp; html&lt;/p&gt;</description></item>
+    <item><title>Too old</title><link>https://www.macrumors.com/c</link><pubDate>Mon, 01 Dec 2026 01:00:00 GMT</pubDate></item>
+  </channel></rss>`;
+  const items = parseOutletFeed(rss, { now });
+  assert.deepEqual(items.map((i) => i.title), ['Newest - with dash', 'Older & kept']); // 제목의 ' - '를 자르지 않는다
+  assert.equal(items[0].summary, 'Escaped & html');
+  assert.equal(items[1].summary, 'Apple this week adjusted prices.');
+  assert.equal(items[0].pubDate, '2026-12-04T21:00:00.000Z');
+
+  const atom = `<feed xmlns="http://www.w3.org/2005/Atom">
+    <entry><title type="html">Verge story</title><link rel="alternate" type="text/html" href="https://www.theverge.com/x/1"/>
+      <published>2026-12-04T20:00:00Z</published><summary type="html">&lt;p&gt;Short summary&lt;/p&gt;</summary></entry>
+  </feed>`;
+  assert.deepEqual(parseOutletFeed(atom, { now }), [
+    { title: 'Verge story', link: 'https://www.theverge.com/x/1', pubDate: '2026-12-04T20:00:00.000Z', summary: 'Short summary' },
+  ]);
+
+  assert.equal(isAllowedOutletUrl('https://feeds.feedburner.com/TheHackersNews'), true);
+  assert.equal(isAllowedOutletUrl('https://www.theverge.com/rss/index.xml'), true);
+  assert.equal(isAllowedOutletUrl('https://theverge.com.evil.example/'), false);
+  assert.equal(isAllowedOutletUrl('http://192.168.0.1/feed'), false);
+  assert.equal(isAllowedOutletUrl('file:///etc/passwd'), false);
+  assert.equal(parseOutletBatchBody(JSON.stringify({ urls: Array(21).fill('https://www.wired.com/feed/rss') })), null);
+});
+
+test('worker outlet batch: one relay request for many outlet feeds, per-feed results, relay down → all failed', async () => {
+  const { fetchOutletFeedsViaNas, isGoogleNewsFeed } = await import('../src/rss.js');
+  assert.equal(isGoogleNewsFeed({ rss_url: 'https://news.google.com/rss/search?q=a' }), true);
+  assert.equal(isGoogleNewsFeed({ rss_url: 'https://www.theverge.com/rss/index.xml' }), false);
+
+  const feeds = [
+    { id: 70, title: 'The Verge', category: '외신 IT', rss_url: 'https://www.theverge.com/rss/index.xml' },
+    { id: 71, title: 'Dark Reading', category: '외신 보안', rss_url: 'https://www.darkreading.com/rss.xml' },
+  ];
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push([new URL(url).pathname, init.method, JSON.parse(init.body).urls.length]);
+    return Response.json({
+      results: [
+        { url: feeds[0].rss_url, ok: true, items: [{ title: 'Story', link: 'https://www.theverge.com/x/1', pubDate: '2026-12-04T20:00:00.000Z', summary: 'A real summary of the story here.' }] },
+        { url: feeds[1].rss_url, ok: false, error: 'HTTP_403' },
+      ],
+    });
+  };
+  const env = { RSS_CACHE: { get: async () => 'https://relay.example/decode' }, DECODE_PROXY_TOKEN: 't' };
+  try {
+    const out = await fetchOutletFeedsViaNas(feeds, env);
+    assert.deepEqual(calls, [['/rss-batch', 'POST', 2]]);
+    assert.equal(out.get(70).ok, true);
+    assert.deepEqual(out.get(70).items[0], {
+      title: 'Story', link: 'https://www.theverge.com/x/1', pubDate: '2026-12-04T20:00:00.000Z',
+      source: 'The Verge', category: '외신 IT', feedId: 70, feedTitle: 'The Verge', summary: 'A real summary of the story here.',
+    });
+    assert.deepEqual(out.get(71), { ok: false, error: 'HTTP_403' });
+
+    globalThis.fetch = async () => new Response('down', { status: 530 });
+    const down = await fetchOutletFeedsViaNas(feeds, env);
+    assert.deepEqual([...down.values()].map((r) => r.ok), [false, false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

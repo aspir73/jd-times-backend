@@ -1,4 +1,4 @@
-import { fetchArticlesForFeed } from './rss.js';
+import { fetchArticlesForFeed, fetchOutletFeedsViaNas, isGoogleNewsFeed } from './rss.js';
 import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N, scoreClusterHotness } from './grouping.js';
 import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
@@ -225,9 +225,13 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
   // 사용자가 정한 피드 이름/카테고리 (응답에만 입힘 — 아카이브에는 카탈로그 공용 값으로 저장)
   const userFeedMeta = new Map(feeds.map((f) => [f.id, { title: f.title, category: f.category }]));
 
-  // 1) 실시간 RSS 수집 (실패한 피드는 건너뛰고 나머지는 정상 응답). KV 캐시가 RSS 주소 기준이라 사용자 간에 공유된다
+  // 1) 실시간 RSS 수집 (실패한 피드는 건너뛰고 나머지는 정상 응답). KV 캐시가 RSS 주소 기준이라 사용자 간에 공유된다.
+  //    구글 뉴스 피드만 실시간으로 받는다. 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 정기 수집이 NAS로 묶어 받아
+  //    아카이브에 저장해 두므로 아래 2)의 아카이브 병합으로 보인다 — 앱 요청마다 매체 수만큼 외부 요청을 쓰면
+  //    실행당 50개 한도를 넘기 때문.
+  const liveFeeds = feeds.filter((feed) => isGoogleNewsFeed(feed));
   const settledResults = await Promise.allSettled(
-    feeds.map((feed) =>
+    liveFeeds.map((feed) =>
       fetchArticlesForFeed(
         { id: feed.id, rss_url: feed.rss_url, title: feed.catalog_title, category: feed.catalog_category },
         env,
@@ -242,7 +246,7 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
     if (result.status === 'fulfilled') {
       freshArticles = freshArticles.concat(result.value);
     } else {
-      failedFeeds.push({ feedId: feeds[idx].id, title: feeds[idx].title, error: String(result.reason) });
+      failedFeeds.push({ feedId: liveFeeds[idx].id, title: liveFeeds[idx].title, error: String(result.reason) });
     }
   });
 
@@ -754,20 +758,38 @@ async function runScheduledArchive(env) {
   const feeds = await getSubscribedFeeds(env.DB);
   if (feeds.length === 0) return;
 
-  const settled = await Promise.allSettled(
-    feeds.map((feed) => fetchArticlesForFeed(feed, env, true)) // force=true: 캐시 무시하고 매번 새로 수집
-  );
+  // 구글 뉴스 피드는 하나씩(NAS 릴레이 /rss), 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 NAS 릴레이 /rss-batch로 묶어서 받는다.
+  // 매체 피드는 일괄 수집이 실패해도 하나씩 다시 받지 않는다 — 실행당 외부 요청 50개 한도를 넘기므로, 다음 실행에 맡긴다.
+  const googleFeeds = feeds.filter((feed) => isGoogleNewsFeed(feed));
+  const outletFeeds = feeds.filter((feed) => !isGoogleNewsFeed(feed));
+  const [settled, outletResults] = await Promise.all([
+    Promise.allSettled(googleFeeds.map((feed) => fetchArticlesForFeed(feed, env, true))), // force=true: 캐시 무시하고 매번 새로 수집
+    outletFeeds.length ? fetchOutletFeedsViaNas(outletFeeds, env) : new Map(),
+  ]);
 
   let all = [];
   const fetchResults = [];
   settled.forEach((result, idx) => {
     if (result.status === 'fulfilled') {
       all = all.concat(result.value);
-      fetchResults.push({ feedId: feeds[idx].id, ok: true, count: result.value.length });
+      fetchResults.push({ feedId: googleFeeds[idx].id, ok: true, count: result.value.length });
     } else {
-      fetchResults.push({ feedId: feeds[idx].id, ok: false, error: String(result.reason) });
+      fetchResults.push({ feedId: googleFeeds[idx].id, ok: false, error: String(result.reason) });
     }
   });
+  for (const feed of outletFeeds) {
+    const r = outletResults.get(feed.id);
+    if (r?.ok) {
+      all = all.concat(r.items);
+      fetchResults.push({ feedId: feed.id, ok: true, count: r.items.length });
+    } else {
+      fetchResults.push({ feedId: feed.id, ok: false, error: r?.error || 'NO_RESULT' });
+    }
+  }
+  if (outletFeeds.length) {
+    const okCount = outletFeeds.filter((f) => outletResults.get(f.id)?.ok).length;
+    console.log('[cron] 매체 RSS 일괄 수집:', okCount, '/', outletFeeds.length);
+  }
 
   const withIds = await Promise.all(
     all.map(async (a) => ({ ...a, articleId: await hashArticleId(a.link) }))
@@ -795,9 +817,9 @@ async function runScheduledArchive(env) {
   await recordFeedFetchResults(env.DB, fetchResults);
 
   // 새 기사 링크를 원문 주소로 조금씩 변환 (07시 시트 내보내기·CEO 기사 선정에서 원문을 직접 읽기 위함).
-  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집(재시도 포함 피드당 최대 2회)에 쓰고 남은 요청 수만큼만 쓴다.
-  // (일괄 변환이면 요청 1개에 15건이라 남은 요청 4개로도 60건을 처리한다)
-  const decodeBudget = Math.max(0, 40 - feeds.length * 2);
+  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집(구글 뉴스 피드는 재시도 포함 피드당 최대 2회, 매체 RSS는
+  // 20개당 1회)에 쓰고 남은 요청 수만큼만 쓴다. (일괄 변환이면 요청 1개에 15건이라 남은 요청 몇 개로도 수십 건을 처리한다)
+  const decodeBudget = Math.max(0, 40 - googleFeeds.length * 2 - Math.ceil(outletFeeds.length / 20));
   try {
     const r = await backfillOriginalLinks(env, decodeBudget);
     if (r.tried) console.log('[cron] 원문 링크 변환:', JSON.stringify(r));

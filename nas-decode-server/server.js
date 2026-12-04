@@ -16,6 +16,9 @@
  *
  * 일괄 변환: POST /decode-batch  본문 {"urls": [...최대 20개], "summary": true}
  *   → {"results": [{"url": 원문|null, "summary"?: 설명}, ...]} (요청 순서 그대로).
+ * 외신 RSS 일괄 수집: POST /rss-batch  본문 {"urls": [...허용 도메인 매체 RSS 최대 20개]}
+ *   → {"results": [{url, ok, items:[{title, link, pubDate, summary}]}]} (NAS가 RSS/Atom을 해석해 최근 48시간·30건만)
+ *
  *   Worker 무료 플랜은 실행당 외부 요청 50개 제한이라 1건씩 물으면 하루 수집량을 못 따라간다(2026-12-04 실측 원문 63%).
  *   요청 1번에 여러 건을 묶어 용량을 늘린다. 구글에 한꺼번에 몰리지 않도록 동시에 BATCH_CONCURRENCY건씩만 처리한다.
  *
@@ -478,6 +481,148 @@ function checkAuth(req) {
   return timingSafeEqual(a, b);
 }
 
+// ───────────────────────── 외신 매체 RSS 일괄 수집 (/rss-batch) ─────────────────────────
+// 외신 매체(The Verge, TechCrunch 등) 자체 RSS를 여러 개 한꺼번에 받아, 해석까지 해서 필요한 항목만 돌려준다.
+// - Worker 무료 플랜은 실행당 외부 요청 50개 제한이라 매체마다 요청하면 한도를 넘는다 → 요청 1번에 묶는다.
+// - 매체 RSS는 크고(본문 포함, 최대 100건) Worker의 CPU 10ms 한도로는 해석이 부담스럽다 → NAS가 해석해서
+//   최근 OUTLET_MAX_AGE_HOURS 안의 항목만, 피드당 OUTLET_MAX_ITEMS건, 요약은 OUTLET_SUMMARY_CHARS자로 줄여 보낸다.
+// - 일부 매체는 Cloudflare(Worker) IP의 요청을 막지만 가정용 IP + 브라우저 헤더로는 받아진다(2026-12-05 실측).
+// 열린 프록시가 되지 않도록 아래 도메인(과 그 하위 도메인)만 허용하고, 리다이렉트도 직접 따라가며 매번 검사한다.
+const OUTLET_RSS_DOMAINS = [
+  'bloomberg.com', 'techcrunch.com', 'theverge.com', 'zdnet.com', 'wired.com',
+  'macrumors.com', '9to5mac.com', 'appleinsider.com', 'macworld.com',
+  'the-ambient.com', 'staceyoniot.com', 'aibusiness.com', 'the-decoder.com',
+  'infoworld.com', 'cloudcomputing-news.net', 'darkreading.com', 'thehackernews.com', 'feedburner.com',
+  'samsung.com',
+];
+const OUTLET_BATCH_MAX_URLS = 20;
+const OUTLET_CONCURRENCY = 5;
+const OUTLET_TIMEOUT_MS = 12000;
+const OUTLET_MAX_BYTES = 3 * 1024 * 1024;
+const OUTLET_MAX_ITEMS = 30;
+const OUTLET_MAX_AGE_HOURS = 48;
+const OUTLET_SUMMARY_CHARS = 300;
+
+export function isAllowedOutletUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    return OUTLET_RSS_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+function feedText(raw) {
+  if (!raw) return '';
+  const unwrapped = raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  // 엔티티를 먼저 풀어야 '&lt;p&gt;'로 이스케이프된 HTML 태그도 지워진다
+  const stripped = decodeAllEntities(unwrapped)
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  // 이스케이프된 HTML 안의 기호는 두 번 감싸여 있다('&amp;amp;') → 태그를 지운 뒤 한 번 더 푼다
+  return decodeAllEntities(stripped).replace(/\s+/g, ' ').trim();
+}
+
+function firstTag(block, names) {
+  for (const name of names) {
+    const m = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
+    if (m && m[1].trim()) return m[1];
+  }
+  return '';
+}
+
+function atomLink(block) {
+  const links = [...block.matchAll(/<link\b([^>]*?)\/?>/gi)].map((m) => m[1]);
+  const pick = links.find((a) => /rel=["']alternate["']/i.test(a)) || links.find((a) => !/rel=/i.test(a)) || links[0];
+  const href = pick && pick.match(/href=["']([^"']+)["']/i);
+  return href ? decodeAllEntities(href[1]).trim() : '';
+}
+
+/**
+ * RSS(<item>)·Atom(<entry>) 둘 다 해석. 최근 maxAgeHours 안의 항목만(날짜를 모르면 포함), 최신순 maxItems건.
+ * @returns {Array<{title:string, link:string, pubDate:string, summary:string}>}
+ */
+export function parseOutletFeed(xml, { now = Date.now(), maxItems = OUTLET_MAX_ITEMS, maxAgeHours = OUTLET_MAX_AGE_HOURS } = {}) {
+  const isAtom = !/<item[\s>]/i.test(xml) && /<entry[\s>]/i.test(xml);
+  const blocks = isAtom ? xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || [] : xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
+  const items = [];
+  for (const block of blocks) {
+    const title = feedText(firstTag(block, ['title']));
+    const link = isAtom ? atomLink(block) : feedText(firstTag(block, ['link'])) || feedText(firstTag(block, ['guid']));
+    if (!title || !/^https?:\/\//i.test(link)) continue;
+    const dateRaw = feedText(firstTag(block, isAtom ? ['published', 'updated'] : ['pubDate', 'dc:date', 'published', 'updated']));
+    const ms = Date.parse(dateRaw);
+    if (Number.isFinite(ms) && now - ms > maxAgeHours * 3600 * 1000) continue;
+    let summary = feedText(firstTag(block, isAtom ? ['summary', 'content'] : ['description', 'content:encoded', 'summary']));
+    if (summary.length > OUTLET_SUMMARY_CHARS) summary = `${summary.slice(0, OUTLET_SUMMARY_CHARS)}…`;
+    items.push({ title, link, pubDate: Number.isFinite(ms) ? new Date(ms).toISOString() : '', summary, _ms: Number.isFinite(ms) ? ms : 0 });
+  }
+  return items
+    .sort((a, b) => b._ms - a._ms)
+    .slice(0, maxItems)
+    .map(({ _ms, ...rest }) => rest);
+}
+
+/** 허용 도메인 매체 RSS 하나를 받아 해석. 실패해도 예외 대신 {ok:false} */
+async function fetchOutletFeed(rawUrl) {
+  if (!isAllowedOutletUrl(rawUrl)) return { url: rawUrl, ok: false, error: 'HOST_NOT_ALLOWED' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OUTLET_TIMEOUT_MS);
+  try {
+    let current = rawUrl;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (!isAllowedOutletUrl(current)) return { url: rawUrl, ok: false, error: 'REDIRECT_NOT_ALLOWED' };
+      await assertPublicHttpUrl(current);
+      const res = await fetch(current, {
+        headers: {
+          ...BROWSER_HEADERS,
+          Accept: 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.5',
+          'Sec-Fetch-Site': 'none',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        current = new URL(res.headers.get('location'), current).toString();
+        continue;
+      }
+      if (!res.ok) return { url: rawUrl, ok: false, status: res.status, error: `HTTP_${res.status}` };
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (total < OUTLET_MAX_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+        total += value.length;
+      }
+      reader.cancel().catch(() => {});
+      const xml = Buffer.concat(chunks).toString('utf8');
+      if (!/<(rss|feed|rdf:RDF)[\s>]/i.test(xml.slice(0, 3000))) return { url: rawUrl, ok: false, error: 'NOT_A_FEED' };
+      return { url: rawUrl, ok: true, items: parseOutletFeed(xml) };
+    }
+    return { url: rawUrl, ok: false, error: 'TOO_MANY_REDIRECTS' };
+  } catch (err) {
+    return { url: rawUrl, ok: false, error: String(err.message || err).slice(0, 120) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** /rss-batch 요청 본문: {urls: string[] (1~20개)}. 잘못되면 null */
+export function parseOutletBatchBody(text) {
+  try {
+    const body = JSON.parse(text);
+    if (!body || !Array.isArray(body.urls) || body.urls.length === 0 || body.urls.length > OUTLET_BATCH_MAX_URLS) return null;
+    if (!body.urls.every((u) => typeof u === 'string' && u.length < 2048)) return null;
+    return { urls: body.urls };
+  } catch {
+    return null;
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const requestUrl = new URL(req.url, `http://localhost:${PORT}`);
 
@@ -488,6 +633,41 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 구글 뉴스 RSS 대리 수집: 구글이 Worker(Cloudflare IP)와 rss2json의 RSS 요청까지 막을 때 가정용 IP로 받아 준다
+  // 외신 매체 RSS 일괄 수집 — 허용 도메인만, 해석한 항목(JSON)으로 돌려준다
+  if (requestUrl.pathname === '/rss-batch') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'POST_ONLY' }));
+      return;
+    }
+    if (!checkAuth(req)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
+      return;
+    }
+    try {
+      const parsed = parseOutletBatchBody(await readBody(req, BATCH_MAX_BODY_BYTES));
+      if (!parsed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'BAD_BATCH_BODY', maxUrls: OUTLET_BATCH_MAX_URLS }));
+        return;
+      }
+      const started = Date.now();
+      const results = await mapWithConcurrency(parsed.urls, OUTLET_CONCURRENCY, (u) => fetchOutletFeed(u));
+      const failed = results.filter((r) => !r.ok);
+      console.log(
+        `[rss-batch] ${results.length - failed.length}/${results.length}개 성공, 항목 ${results.reduce((n, r) => n + (r.items?.length || 0), 0)}건, ${Date.now() - started}ms` +
+          (failed.length ? ` 실패: ${failed.map((r) => `${new URL(r.url).hostname}(${r.error})`).join(', ')}` : '')
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ results }));
+    } catch (err) {
+      res.writeHead(err.status || 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'RSS_BATCH_FAILED', detail: String(err.message || err) }));
+    }
+    return;
+  }
+
   if (requestUrl.pathname === '/rss') {
     if (!checkAuth(req)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
