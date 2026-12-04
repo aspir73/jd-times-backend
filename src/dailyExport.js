@@ -18,13 +18,17 @@
  *  둘 중 하나라도 없으면 내보내기는 조용히 건너뛴다.
  * 선택(vars): EXPORT_USER_ID — 이 사용자가 구독한 피드의 기사만 내보낸다 (기본 1 = 기존 소유자/어드민)
  */
-import { decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
+import { decodeGoogleNewsBatchViaNas, decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 import { extractSummary } from './rss.js';
 
 const MAX_DECODE_ATTEMPTS = 3;
 /** 시트 내보내기에서 뺄 '지난 기사' 기준: 수집 시점보다 이만큼 이전에 발행된 기사 */
 export const STALE_PUB_MS = 3 * 24 * 3600 * 1000;
 const DECODE_CONCURRENCY = 5;
+/** 일괄 변환 요청 1번에 묻는 기사 수 (NAS 릴레이 상한 20) */
+export const BATCH_SIZE = 15;
+/** 한 번 실행에서 변환에 쓸 최대 시간 — 이 시간이 지나면 새 요청을 보내지 않는다 */
+const BACKFILL_DEADLINE_MS = 4 * 60 * 1000;
 
 /** 06:30 내보내기 대상인지: '*\/30 21-23 * * *' 중 21:30 UTC(=06:30 KST) 실행 */
 export function isDailyExportRun(event) {
@@ -34,18 +38,25 @@ export function isDailyExportRun(event) {
 }
 
 /**
- * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장. 오래된 것부터 limit건.
+ * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장(요약도 함께). 오래된 것부터.
  * 실패하면 decode_attempts만 올리고, 3번 실패한 기사는 더 시도하지 않는다.
  *
- * 대상은 06:30 시트 내보내기에 실제로 들어갈 기사로 한정한다 (변환 용량이 하루 수집량보다 작기 때문 —
- * 2026-12-03 평일 낮 매시 수집으로 바꾼 뒤 변환 전용 실행이 줄어 600건 넘게 밀렸다):
+ * requestBudget = 이번 실행에서 NAS 릴레이에 보낼 수 있는 요청 수 (무료 플랜은 실행당 외부 요청 50개 제한).
+ * 릴레이의 일괄 변환(POST /decode-batch)으로 요청 1번에 BATCH_SIZE건씩 묻는다. 릴레이가 예전 버전이라
+ * 일괄 변환이 안 되면 1건씩(요청 1번에 1건) 변환으로 돌아간다. 실행 시간이 deadlineMs를 넘으면 새 요청을 멈춘다.
+ * 묶음마다 바로 저장하므로 중간에 끊겨도 처리한 만큼은 남는다.
+ *
+ * 대상은 06:30 시트 내보내기에 실제로 들어갈 기사로 한정한다 (2026-12-03 평일 낮 매시 수집으로 바꾼 뒤 변환이 밀려
+ * 12/4 내보내기 원문 링크가 63%, 18시 이후 수집분은 0%였다):
  *  - 내보내기 사용자(EXPORT_USER_ID, 기본 1)가 구독한 피드의 기사만 (다른 사용자 피드는 시트에 안 들어감)
  *  - 최근 26시간 안에 수집된 기사만 (내보내기 범위 24시간 + 여유)
  *  - 수집 시점보다 3일 넘게 앞서 발행된 기사는 제외 (내보내기에서도 빠지는 STALE_PUB_MS 기준, 발행일 모르면 포함)
- * @returns {Promise<{tried:number, decoded:number}>}
+ * @returns {Promise<{tried:number, decoded:number, requests:number, batch:boolean}>}
  */
-export async function backfillOriginalLinks(env, limit) {
-  if (!limit || limit <= 0) return { tried: 0, decoded: 0 };
+export async function backfillOriginalLinks(env, requestBudget, { batchSize = BATCH_SIZE, deadlineMs = BACKFILL_DEADLINE_MS } = {}) {
+  const empty = { tried: 0, decoded: 0, requests: 0, batch: false };
+  if (!requestBudget || requestBudget <= 0) return empty;
+  const startedAt = Date.now();
   const userId = Number(env.EXPORT_USER_ID || 1);
   const { results } = await env.DB.prepare(
     `SELECT article_id, link, title FROM archived_articles
@@ -59,36 +70,59 @@ export async function backfillOriginalLinks(env, limit) {
       ORDER BY first_seen_at ASC
       LIMIT ?`
   )
-    .bind(MAX_DECODE_ATTEMPTS, userId, STALE_PUB_MS, limit)
+    .bind(MAX_DECODE_ATTEMPTS, userId, STALE_PUB_MS, requestBudget * batchSize)
     .all();
-  if (!results?.length) return { tried: 0, decoded: 0 };
+  if (!results?.length) return empty;
 
-  const updates = [];
+  let requests = 0;
+  let next = 0;
+  let tried = 0;
   let decodedCount = 0;
-  for (let i = 0; i < results.length; i += DECODE_CONCURRENCY) {
-    const batch = results.slice(i, i + DECODE_CONCURRENCY);
-    const decoded = await Promise.all(batch.map((row) => decodeGoogleNewsViaNasWithSummary(row.link, env)));
-    batch.forEach((row, idx) => {
+  let batchMode = null; // null = 아직 모름, true = 일괄 변환 됨, false = 예전 릴레이(1건씩)
+
+  const save = async (rows, decoded) => {
+    tried += rows.length;
+    const updates = rows.map((row, idx) => {
       if (decoded[idx]) decodedCount++;
-      updates.push(
-        decoded[idx]
-          ? // 릴레이가 기사 설명 문구를 주면 요약으로 저장 (구글 뉴스 RSS의 요약은 비어 있거나 '제목+언론사'뿐)
-            env.DB.prepare(
-              `UPDATE archived_articles
-                  SET original_link = ?, summary = COALESCE(NULLIF(?, ''), summary), decode_attempts = decode_attempts + 1
-                WHERE article_id = ?`
-            ).bind(decoded[idx].url, summaryUnlessTitle(decoded[idx].summary, row.title), row.article_id)
-          : env.DB.prepare(
-              'UPDATE archived_articles SET decode_attempts = decode_attempts + 1 WHERE article_id = ?'
-            ).bind(row.article_id)
-      );
+      return decoded[idx]
+        ? // 릴레이가 기사 설명 문구를 주면 요약으로 저장 (구글 뉴스 RSS의 요약은 비어 있거나 '제목+언론사'뿐)
+          env.DB.prepare(
+            `UPDATE archived_articles
+                SET original_link = ?, summary = COALESCE(NULLIF(?, ''), summary), decode_attempts = decode_attempts + 1
+              WHERE article_id = ?`
+          ).bind(decoded[idx].url, summaryUnlessTitle(decoded[idx].summary, row.title), row.article_id)
+        : env.DB.prepare('UPDATE archived_articles SET decode_attempts = decode_attempts + 1 WHERE article_id = ?').bind(
+            row.article_id
+          );
     });
+    await env.DB.batch(updates);
+  };
+
+  while (next < results.length && requests < requestBudget && Date.now() - startedAt < deadlineMs) {
+    if (batchMode !== false) {
+      const rows = results.slice(next, next + batchSize);
+      requests++;
+      const decoded = await decodeGoogleNewsBatchViaNas(rows.map((r) => r.link), env);
+      if (!decoded) {
+        if (batchMode === null) {
+          batchMode = false; // 예전 릴레이 → 아래에서 1건씩
+          continue;
+        }
+        break; // 일괄 변환이 되던 릴레이가 이번에 실패(터널 끊김 등) → 기사 탓이 아니므로 시도 횟수를 올리지 않고 멈춤
+      }
+      batchMode = true;
+      next += rows.length;
+      await save(rows, decoded);
+    } else {
+      const rows = results.slice(next, next + Math.min(DECODE_CONCURRENCY, requestBudget - requests));
+      requests += rows.length;
+      next += rows.length;
+      await save(rows, await Promise.all(rows.map((row) => decodeGoogleNewsViaNasWithSummary(row.link, env))));
+    }
   }
-  await env.DB.batch(updates);
-  return { tried: results.length, decoded: decodedCount };
+  return { tried, decoded: decodedCount, requests, batch: batchMode === true };
 }
 
-/** 일부 언론사는 설명 문구에 제목만 넣는다 → 제목과 사실상 같으면 요약으로 쓰지 않는다 */
 export function summaryUnlessTitle(summary, title) {
   if (!summary) return '';
   const norm = (s) => (s || '').replace(/[^\p{L}\p{N}]/gu, '');

@@ -15,7 +15,8 @@ import { isHourlyCollectRun } from './collectSchedule.js';
  * (무료 플랜은 계정당 Cron 5개 제한이라 변환 전용 Cron을 따로 둘 수 없어 하나로 합침)
  */
 const HOURLY_CRON = '0 * * * *';
-const DECODE_ONLY_BUDGET = 45; // 외부 요청 50개 한도 안 (변환 1건 = NAS 릴레이 요청 1개)
+// 외부 요청 50개 한도 안. NAS 릴레이 일괄 변환이면 요청 1개에 15건(실제로는 실행 시간 4분 상한이 먼저 걸림), 예전 릴레이면 1건
+const DECODE_ONLY_BUDGET = 45;
 import {
   verifyGoogleIdToken,
   upsertGoogleUser,
@@ -794,11 +795,12 @@ async function runScheduledArchive(env) {
   await recordFeedFetchResults(env.DB, fetchResults);
 
   // 새 기사 링크를 원문 주소로 조금씩 변환 (07시 시트 내보내기·CEO 기사 선정에서 원문을 직접 읽기 위함).
-  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집(재시도 포함 피드당 최대 2회)에 쓰고 남은 만큼만 쓴다.
+  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집(재시도 포함 피드당 최대 2회)에 쓰고 남은 요청 수만큼만 쓴다.
+  // (일괄 변환이면 요청 1개에 15건이라 남은 요청 4개로도 60건을 처리한다)
   const decodeBudget = Math.max(0, 40 - feeds.length * 2);
   try {
     const r = await backfillOriginalLinks(env, decodeBudget);
-    if (r.tried) console.log('[cron] 원문 링크 변환:', r.decoded, '/', r.tried);
+    if (r.tried) console.log('[cron] 원문 링크 변환:', JSON.stringify(r));
   } catch (err) {
     console.log('[cron] 원문 링크 변환 실패(무시):', String(err?.message || err));
   }

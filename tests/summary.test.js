@@ -23,6 +23,9 @@ function fakeD1() {
   return { sqlite, prepare, batch: async (stmts) => stmts.map((s) => s._exec()) };
 }
 
+/** backfill 결과에서 처리 건수만 */
+const pickCounts = (r) => ({ tried: r.tried, decoded: r.decoded });
+
 test('google news "제목&nbsp;&nbsp;언론사" description is not stored as a summary', () => {
   const title = '미 공군 클라우드 시스템 해킹당했다…군사 기밀 유출됐나?';
   assert.equal(extractSummary(`${title}&nbsp;&nbsp;라디오코리아`, title, '라디오코리아'), '');
@@ -53,7 +56,7 @@ test('backfill stores the relay summary; re-collection with an empty RSS summary
   };
   try {
     const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
-    assert.deepEqual(await backfillOriginalLinks(env, 10), { tried: 1, decoded: 1 });
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 10)), { tried: 1, decoded: 1 });
   } finally {
     globalThis.fetch = realFetch;
   }

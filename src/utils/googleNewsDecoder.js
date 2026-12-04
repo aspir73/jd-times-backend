@@ -91,6 +91,59 @@ export async function decodeGoogleNewsViaNasWithSummary(googleUrl, env = {}, { w
   }
 }
 
+/**
+ * 일괄 변환 + 요약: NAS 릴레이의 POST /decode-batch에 링크 여러 개를 한 번에 보낸다 (외부 요청 1개로 여러 건).
+ * 무료 플랜의 실행당 외부 요청 50개 제한 때문에 1건씩 물으면 하루 수집량을 못 따라가서 만들었다.
+ * @returns {Promise<Array<{url:string, summary:string}|null>|null>}
+ *   입력 순서대로 결과(실패한 건은 null). 릴레이가 일괄 변환을 모르는 예전 버전이거나 요청 자체가 실패하면 null
+ *   → 호출한 쪽이 1건씩 변환으로 돌아간다.
+ */
+export async function decodeGoogleNewsBatchViaNas(googleUrls, env = {}, { timeoutMs = 90000 } = {}) {
+  try {
+    const proxyUrlRaw = env.RSS_CACHE ? await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY) : null;
+    if (!proxyUrlRaw || !googleUrls.length) return null;
+    const batchUrl = new URL(proxyUrlRaw);
+    batchUrl.pathname = '/decode-batch';
+    batchUrl.search = '';
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(batchUrl.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(env.DECODE_PROXY_TOKEN ? { Authorization: `Bearer ${env.DECODE_PROXY_TOKEN}` } : {}),
+        },
+        body: JSON.stringify({ urls: googleUrls, summary: true }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        console.log('[decodeBatch] NAS 일괄 변환 실패, status:', res.status);
+        return null;
+      }
+      const data = await res.json();
+      if (!Array.isArray(data?.results) || data.results.length !== googleUrls.length) return null;
+      return data.results.map((r) => {
+        try {
+          if (!r || typeof r.url !== 'string' || !r.url.startsWith('http')) return null;
+          const normalized = normalizeUrl(r.url);
+          const host = new URL(normalized).hostname;
+          if (isGoogleNewsHost(host) || isGoogleAssetHost(host)) return null;
+          return { url: normalized, summary: cleanArticleSummary(r.summary) };
+        } catch {
+          return null;
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    console.log('[decodeBatch] NAS 일괄 변환 예외:', String(err));
+    return null;
+  }
+}
+
 /** 릴레이가 준 설명 문구 정리: 너무 짧거나 문자열이 아니면 버리고 300자로 자른다 */
 export function cleanArticleSummary(raw) {
   if (typeof raw !== 'string') return '';

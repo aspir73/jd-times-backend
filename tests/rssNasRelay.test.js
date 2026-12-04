@@ -62,3 +62,24 @@ test('NAS /rss only accepts https://news.google.com/rss URLs', () => {
   assert.equal(parseGoogleNewsRssUrl('https://news.google.com/articles/x'), null);
   assert.equal(parseGoogleNewsRssUrl(null), null);
 });
+
+test('relay batch: body validation (1~20 string urls) and ordered concurrency-limited mapping', async () => {
+  const { parseBatchBody, mapWithConcurrency } = await import('../nas-decode-server/server.js');
+  assert.deepEqual(parseBatchBody('{"urls":["a","b"],"summary":true}'), { urls: ['a', 'b'], summary: true });
+  assert.equal(parseBatchBody('{"urls":[]}'), null);
+  assert.equal(parseBatchBody(JSON.stringify({ urls: Array(21).fill('x') })), null);
+  assert.equal(parseBatchBody('{"urls":[1]}'), null);
+  assert.equal(parseBatchBody('not json'), null);
+
+  let running = 0;
+  let peak = 0;
+  const out = await mapWithConcurrency([5, 1, 4, 2, 3, 0], 2, async (ms, i) => {
+    running++;
+    peak = Math.max(peak, running);
+    await new Promise((r) => setTimeout(r, ms));
+    running--;
+    return i * 10;
+  });
+  assert.deepEqual(out, [0, 10, 20, 30, 40, 50]);
+  assert.equal(peak, 2);
+});

@@ -48,6 +48,9 @@ function seed(db) {
 
 const END = Date.parse('2026-11-27T22:00:00Z');
 
+/** backfill 결과에서 처리 건수만 */
+const pickCounts = (r) => ({ tried: r.tried, decoded: r.decoded });
+
 test('only the 21:30 UTC (06:30 KST) run of the morning cron exports', () => {
   assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:30:00Z') }), true);
   assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:00:00Z') }), false);
@@ -121,7 +124,7 @@ test('backfill decodes pending links, counts attempts, gives up after 3 failures
   const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' }, DECODE_PROXY_TOKEN: 't' };
   try {
     const first = await backfillOriginalLinks(env, 10);
-    assert.deepEqual(first, { tried: 5, decoded: 3 });
+    assert.deepEqual(pickCounts(first), { tried: 5, decoded: 3 });
     const icon = db.sqlite.prepare(`SELECT original_link FROM archived_articles WHERE article_id='b-other'`).get();
     assert.equal(icon.original_link, null);
     const row = db.sqlite.prepare(`SELECT original_link, decode_attempts FROM archived_articles WHERE article_id='a-in1'`).get();
@@ -130,8 +133,8 @@ test('backfill decodes pending links, counts attempts, gives up after 3 failures
     await backfillOriginalLinks(env, 10);
     const failed = db.sqlite.prepare(`SELECT original_link, decode_attempts FROM archived_articles WHERE article_id='a-in2'`).get();
     assert.deepEqual({ ...failed }, { original_link: null, decode_attempts: 3 });
-    assert.deepEqual(await backfillOriginalLinks(env, 10), { tried: 0, decoded: 0 }); // 3번 실패하면 포기
-    assert.deepEqual(await backfillOriginalLinks(env, 0), { tried: 0, decoded: 0 });
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 10)), { tried: 0, decoded: 0 }); // 3번 실패하면 포기
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 0)), { tried: 0, decoded: 0 });
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -154,9 +157,69 @@ test('backfill only targets fresh articles from the export user feeds collected 
   };
   const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
   try {
-    assert.deepEqual(await backfillOriginalLinks(env, 10), { tried: 2, decoded: 2 });
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 10)), { tried: 2, decoded: 2 });
     // b-other(다른 사용자 피드)·a-in1(5일 전 발행)·a-old(26시간 밖)는 건너뛴다
     assert.deepEqual(asked.sort(), ['3', '4']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('backfill uses the relay batch endpoint: one request for many links, saves each result', async () => {
+  const db = fakeD1();
+  seed(db);
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, pub_date_epoch = NULL, first_seen_at = datetime('now', '-1 hours')`);
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ path: new URL(url).pathname, method: init?.method, auth: init?.headers?.Authorization });
+    const { urls, summary } = JSON.parse(init.body);
+    assert.equal(summary, true);
+    return Response.json({
+      results: urls.map((u) => {
+        const n = u.match(/CBMi(\d+)/)[1];
+        if (n === '3') return { url: null }; // 실패한 건
+        return { url: `https://news.example.com/${n}?utm_source=x`, summary: `기사 ${n}의 첫 문장입니다. 충분히 긴 설명 문구.` };
+      }),
+    });
+  };
+  const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' }, DECODE_PROXY_TOKEN: 't' };
+  try {
+    const r = await backfillOriginalLinks(env, 5, { batchSize: 2 });
+    // user 1 피드 기사 4건(a-old, a-in1, a-in2, a-edge) → 2건씩 2번 요청
+    assert.deepEqual({ ...r }, { tried: 4, decoded: 3, requests: 2, batch: true });
+    assert.deepEqual(calls.map((c) => [c.path, c.method, c.auth]), [
+      ['/decode-batch', 'POST', 'Bearer t'],
+      ['/decode-batch', 'POST', 'Bearer t'],
+    ]);
+    const row = db.sqlite.prepare(`SELECT original_link, summary FROM archived_articles WHERE article_id='a-in1'`).get();
+    assert.equal(row.original_link, 'https://news.example.com/2');
+    assert.match(row.summary, /기사 2의 첫 문장/);
+    const failed = db.sqlite.prepare(`SELECT original_link, decode_attempts FROM archived_articles WHERE article_id='a-in2'`).get();
+    assert.deepEqual({ ...failed }, { original_link: null, decode_attempts: 1 });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('backfill stops without counting attempts when a working batch relay fails mid-run', async () => {
+  const db = fakeD1();
+  seed(db);
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, pub_date_epoch = NULL, first_seen_at = datetime('now', '-1 hours')`);
+  let n = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    n++;
+    if (n > 1) return new Response('tunnel down', { status: 530 });
+    const { urls } = JSON.parse(init.body);
+    return Response.json({ results: urls.map((u) => ({ url: `https://news.example.com/${u.match(/CBMi(\d+)/)[1]}` })) });
+  };
+  const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
+  try {
+    const r = await backfillOriginalLinks(env, 5, { batchSize: 2 });
+    assert.deepEqual({ ...r }, { tried: 2, decoded: 2, requests: 2, batch: true });
+    const untouched = db.sqlite.prepare(`SELECT COUNT(*) c FROM archived_articles WHERE original_link IS NULL AND decode_attempts = 0 AND feed_id = 1`).get();
+    assert.equal(untouched.c, 2); // 실패한 묶음의 기사는 시도 횟수가 그대로
   } finally {
     globalThis.fetch = realFetch;
   }

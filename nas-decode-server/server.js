@@ -14,6 +14,11 @@
  * 추가 기능: /decode?url=...&summary=1 이면 원문 기사 페이지의 설명 문구(og:description)도
  * {url, summary}로 함께 돌려준다 (구글 뉴스 RSS에는 요약이 없어서).
  *
+ * 일괄 변환: POST /decode-batch  본문 {"urls": [...최대 20개], "summary": true}
+ *   → {"results": [{"url": 원문|null, "summary"?: 설명}, ...]} (요청 순서 그대로).
+ *   Worker 무료 플랜은 실행당 외부 요청 50개 제한이라 1건씩 물으면 하루 수집량을 못 따라간다(2026-12-04 실측 원문 63%).
+ *   요청 1번에 여러 건을 묶어 용량을 늘린다. 구글에 한꺼번에 몰리지 않도록 동시에 BATCH_CONCURRENCY건씩만 처리한다.
+ *
  * 실행: DECODE_TOKEN=원하는비밀값 node server.js
  * 환경변수:
  *   - DECODE_TOKEN (필수) — Worker가 보내는 Authorization: Bearer 값과 대조
@@ -404,6 +409,66 @@ function parseGoogleNewsRssUrl(raw) {
   }
 }
 
+const BATCH_MAX_URLS = 20;
+const BATCH_CONCURRENCY = 5;
+const BATCH_MAX_BODY_BYTES = 64 * 1024;
+
+/** 한 건 변환(+요약). 실패하면 {url: null} — 한 건 실패가 묶음 전체를 망치지 않게 예외를 삼킨다 */
+async function decodeOne(rawUrl, withSummary) {
+  try {
+    const resolvedUrl = await decodeGoogleNewsUrl(String(rawUrl));
+    if (!resolvedUrl) return { url: null };
+    return withSummary ? { url: resolvedUrl, summary: await fetchArticleSummary(resolvedUrl) } : { url: resolvedUrl };
+  } catch (err) {
+    console.log(`[decode-batch] 실패 (${String(rawUrl).slice(0, 80)}): ${String(err.message || err)}`);
+    return { url: null };
+  }
+}
+
+/** items를 동시에 limit개씩 worker로 처리, 결과는 입력 순서대로 */
+export async function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await worker(items[i], i);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+/** 일괄 변환 요청 본문 검사: {urls: string[] (1~20개), summary?: boolean}. 잘못되면 null */
+export function parseBatchBody(text) {
+  try {
+    const body = JSON.parse(text);
+    if (!body || !Array.isArray(body.urls) || body.urls.length === 0 || body.urls.length > BATCH_MAX_URLS) return null;
+    if (!body.urls.every((u) => typeof u === 'string' && u.length < 2048)) return null;
+    return { urls: body.urls, summary: body.summary === true };
+  } catch {
+    return null;
+  }
+}
+
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(Object.assign(new Error('BODY_TOO_LARGE'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
 /** SHA-256으로 길이를 고정시킨 뒤 timingSafeEqual로 비교 — 토큰 길이/내용에 따른 타이밍 사이드채널 방지 */
 function checkAuth(req) {
   const header = req.headers['authorization'] || '';
@@ -444,6 +509,36 @@ const server = http.createServer(async (req, res) => {
       console.log(`[rss] 수집 실패: ${String(err)}`);
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'RSS_FETCH_FAILED', detail: String(err.message || err) }));
+    }
+    return;
+  }
+
+  if (requestUrl.pathname === '/decode-batch') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'POST_ONLY' }));
+      return;
+    }
+    if (!checkAuth(req)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
+      return;
+    }
+    try {
+      const parsed = parseBatchBody(await readBody(req, BATCH_MAX_BODY_BYTES));
+      if (!parsed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'BAD_BATCH_BODY', maxUrls: BATCH_MAX_URLS }));
+        return;
+      }
+      const started = Date.now();
+      const results = await mapWithConcurrency(parsed.urls, BATCH_CONCURRENCY, (u) => decodeOne(u, parsed.summary));
+      console.log(`[decode-batch] ${results.filter((r) => r.url).length}/${results.length}건 성공, ${Date.now() - started}ms`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ results }));
+    } catch (err) {
+      res.writeHead(err.status || 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'BATCH_FAILED', detail: String(err.message || err) }));
     }
     return;
   }
