@@ -496,6 +496,7 @@ const OUTLET_RSS_DOMAINS = [
   'the-ambient.com', 'staceyoniot.com', 'aibusiness.com', 'the-decoder.com',
   'infoworld.com', 'cloudcomputing-news.net', 'darkreading.com', 'thehackernews.com', 'feedburner.com',
   'samsung.com',
+  'wishket.com', // 요즘IT (yozm.wishket.com) — 2026-12-05 IT 커뮤니티 피드
   'clien.net', // 게시판 목록 HTML만 (CLIEN_NEWS_BOARD_URL) — 아래 클리앙 처리 참고
 ];
 const OUTLET_BATCH_MAX_URLS = 20;
