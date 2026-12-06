@@ -7,6 +7,7 @@ import { computeEmbeddings } from './utils/embeddings.js';
 import { backfillOriginalLinks, isDailyExportRun, isIntradayExportRun, sendDailyExport } from './dailyExport.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
+import { syncTodayTopPicks } from './todayAutoPick.js';
 import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
 
@@ -710,7 +711,15 @@ async function routeAdmin(request, env, admin, pathname) {
   if (pathname === '/api/admin/today-dashboard' && method === 'GET') {
     const url = new URL(request.url);
     try {
-      return json(await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true' }));
+      const data = await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true' });
+      // 새 회차가 나왔으면 그 Top 10을 이 어드민의 내 스크랩으로 바꾼다 (직전 회차 자동분은 리셋). 실패해도 대시보드는 보여 준다.
+      let autoPick;
+      try {
+        autoPick = await syncTodayTopPicks(env, admin.id, data.run);
+      } catch (err) {
+        autoPick = { error: String(err?.message || err) };
+      }
+      return json({ ...data, autoPick });
     } catch (err) {
       if (err instanceof CeoReportError) {
         return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
