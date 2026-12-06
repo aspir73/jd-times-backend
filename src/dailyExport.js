@@ -20,6 +20,7 @@
  */
 import { decodeGoogleNewsBatchViaNas, decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 import { extractSummary } from './rss.js';
+import { cleanLeadSummary, isJunkArticleUrl, isJunkTitle } from './utils/articleText.js';
 
 const MAX_DECODE_ATTEMPTS = 3;
 /** 시트 내보내기에서 뺄 '지난 기사' 기준: 수집 시점보다 이만큼 이전에 발행된 기사 */
@@ -234,6 +235,9 @@ export async function getDailyExportRows(db, { userId, endMs, readyOnly = false 
     );
   }
 
+  // 기사가 아닌 항목(제목이 언론사 이름뿐, 봇 차단 스크립트·사진 팝업 주소)은 시트에 보내지 않는다 (2026-12-07)
+  fresh = fresh.filter((r) => !isJunkTitle(r.title, r.source) && !isJunkArticleUrl(r.original_link || r.link));
+
   const boilerplate = await getBoilerplateSummaries(db, endMs);
 
   return fresh.map((r) => ({
@@ -251,7 +255,7 @@ export async function getDailyExportRows(db, { userId, endMs, readyOnly = false 
     // 같은 언론사 여러 기사에 똑같이 붙은 설명(사이트 소개문)도 빈 칸으로 보낸다
     summary: boilerplate.has(`${r.source || ''}\u0000${r.summary || ''}`)
       ? ''
-      : summaryUnlessTitle(extractSummary(r.summary, r.title, r.source), r.title).slice(0, 500),
+      : summaryUnlessTitle(cleanLeadSummary(extractSummary(r.summary, r.title, r.source)), r.title).slice(0, 500),
   }));
 }
 

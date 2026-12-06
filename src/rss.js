@@ -8,6 +8,7 @@
  *   된다 — 그러면 direct가 실패해도 "성공"한 것처럼 보여서 rss2json 쪽을 아예 시도하지 못하고,
  *   결과적으로 새 기사가 있어도 계속 예전 캐시만 보여주는 문제가 생긴다(실제로 겪었던 버그).
  */
+import { isJunkTitle } from './utils/articleText.js';
 
 const CACHE_FRESH_SECONDS = 900; // 15분 이내면 신선하다고 보고 캐시를 그대로 서빙
 const CACHE_STORAGE_SECONDS = 60 * 60 * 24 * 3; // KV 보관 기간(신선도와 별개, 완전 유실 방지용 안전판) — 3일
@@ -208,7 +209,9 @@ export function parseRss2JsonItems(items, feedMeta = {}) {
       feedTitle: feedMeta.title || '',
       summary,
     };
-  });
+  })
+    // 제목이 언론사 이름·도메인뿐인 항목(구글 뉴스가 색인한 봇 차단 페이지 등, 예: '- AI Business')은 기사가 아니다
+    .filter((item) => !isJunkTitle(item.title, item.source));
 }
 
 /**
@@ -398,7 +401,9 @@ export function parseRssItems(xmlText, feedMeta = {}) {
       feedTitle: feedMeta.title || '',
       summary,
     };
-  });
+  })
+    // 제목이 언론사 이름·도메인뿐인 항목(구글 뉴스가 색인한 봇 차단 페이지 등, 예: '- AI Business')은 기사가 아니다
+    .filter((item) => !isJunkTitle(item.title, item.source));
 }
 
 // ───────────────────────── 외신 매체 RSS (NAS 일괄 수집) ─────────────────────────

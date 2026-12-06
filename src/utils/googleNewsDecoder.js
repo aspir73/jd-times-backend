@@ -1,3 +1,5 @@
+import { cleanLeadSummary } from './articleText.js';
+
 /**
  * 구글 뉴스 RSS의 리다이렉트 링크(news.google.com/rss/articles/CBMi...)를
  * 실제 원본 기사 URL로 디코딩한다.
@@ -147,7 +149,8 @@ export async function decodeGoogleNewsBatchViaNas(googleUrls, env = {}, { timeou
 /** 릴레이가 준 설명 문구 정리: 너무 짧거나 문자열이 아니면 버리고 300자로 자른다 */
 export function cleanArticleSummary(raw) {
   if (typeof raw !== 'string') return '';
-  const text = raw.replace(/\s+/g, ' ').trim();
+  // '[서울=뉴시스] 홍길동 기자 =' 같은 머리말을 떼고, 인사말·팟캐스트 소개 등은 버린다 (2026-12-07)
+  const text = cleanLeadSummary(raw);
   if (text.length < 20) return '';
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
