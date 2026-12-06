@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getTodayDashboard } from '../src/todayDashboard.js';
+
+function fakeKv() {
+  const store = new Map();
+  return { get: async (k) => (store.has(k) ? JSON.parse(store.get(k)) : null), put: async (k, v) => store.set(k, v), store };
+}
+
+const ENV = { EXPORT_WEBHOOK_URL: 'https://script.google.com/x/exec', EXPORT_WEBHOOK_TOKEN: 'secret' };
+
+test('today dashboard: reads the latest run via Apps Script and caches it', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  let posted;
+  const run = { generatedAt: '2026-12-07 07:30', summary: ['한 줄'], top: [{ title: 'A' }], sections: [] };
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    posted = JSON.parse(init.body);
+    return Response.json({ ok: true, runs: [run], spreadsheetUrl: 'https://docs.google.com/x' });
+  };
+  try {
+    const kv = fakeKv();
+    const r = await getTodayDashboard({ ...ENV, RSS_CACHE: kv });
+    assert.equal(posted.action, 'todayDashboard');
+    assert.equal(posted.token, 'secret');
+    assert.deepEqual(r.run, run);
+    await getTodayDashboard({ ...ENV, RSS_CACHE: kv });
+    assert.equal(calls, 1); // 캐시
+    await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { force: true });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('today dashboard: empty sheet → run null; old Apps Script → APPS_SCRIPT_OUTDATED; not configured', async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ ok: true, runs: [] });
+    assert.equal((await getTodayDashboard(ENV)).run, null);
+
+    globalThis.fetch = async () => Response.json({ ok: true, appended: 0, skipped: 0 });
+    await assert.rejects(getTodayDashboard(ENV), (e) => e.code === 'APPS_SCRIPT_OUTDATED');
+
+    await assert.rejects(getTodayDashboard({}), (e) => e.code === 'CEO_REPORT_NOT_CONFIGURED');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

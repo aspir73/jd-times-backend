@@ -37,6 +37,21 @@ export function isDailyExportRun(event) {
   return t.getUTCHours() === 21 && t.getUTCMinutes() === 30;
 }
 
+/** 낮 시간 추가 내보내기 시각(KST 시) — Today News 대시보드 예약 작업(12:00·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
+export const INTRADAY_EXPORT_HOURS_KST = new Set([11, 16]);
+/** 낮 내보내기에서 원문 링크 변환을 기다려 주는 시간 — 이보다 오래된 기사는 변환이 안 됐어도 보낸다 */
+export const INTRADAY_READY_AGE_MS = 3 * 3600 * 1000;
+
+/**
+ * 낮 추가 내보내기 대상인지: 매시 정각 Cron('0 * * * *') 중 11:00·16:00 KST 실행.
+ * 새 Cron을 만들지 않고(무료 플랜 5개 모두 사용 중) 기존 매시 Cron에 얹는다.
+ */
+export function isIntradayExportRun(event) {
+  if (event.cron !== '0 * * * *') return false;
+  const kst = new Date(event.scheduledTime + 9 * 3600 * 1000);
+  return kst.getUTCMinutes() === 0 && INTRADAY_EXPORT_HOURS_KST.has(kst.getUTCHours());
+}
+
 /**
  * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장(요약도 함께). 오래된 것부터.
  * 실패하면 decode_attempts만 올리고, 3번 실패한 기사는 더 시도하지 않는다.
@@ -183,12 +198,12 @@ export async function getBoilerplateSummaries(db, endMs) {
  * [endMs-24h, endMs) 동안 처음 수집된 기사 중, userId가 구독한 피드의 기사 목록 (오래된 순).
  * 피드 이름·카테고리는 그 사용자가 붙인 이름을 쓴다.
  */
-export async function getDailyExportRows(db, { userId, endMs }) {
+export async function getDailyExportRows(db, { userId, endMs, readyOnly = false }) {
   const startMs = endMs - 24 * 3600 * 1000;
   const { results } = await db
     .prepare(
       `SELECT a.article_id, a.title, a.link, a.original_link, a.source, a.summary,
-              a.pub_date_epoch, a.first_seen_at,
+              a.pub_date_epoch, a.first_seen_at, a.decode_attempts,
               COALESCE(uf.title, a.feed_title) AS feed_title,
               COALESCE(uf.category, a.category) AS category
          FROM archived_articles a
@@ -201,9 +216,23 @@ export async function getDailyExportRows(db, { userId, endMs }) {
 
   // 수집 시점보다 3일 넘게 앞서 발행된 기사는 뺀다 — 새 피드의 첫 수집 때 몰려 들어오는 과거 기사나
   // 키워드 검색에 다시 걸린 오래된 기사 (2026-12-02 묶음은 56%가 이런 기사였다). 발행일을 모르면 남긴다.
-  const fresh = (results || []).filter(
+  let fresh = (results || []).filter(
     (r) => !Number.isFinite(r.pub_date_epoch) || r.pub_date_epoch >= sqliteUtcToMs(r.first_seen_at) - STALE_PUB_MS
   );
+
+  // 낮 추가 내보내기: 아직 원문 링크 변환을 기다리는 기사는 이번엔 빼고 다음 내보내기에 보낸다.
+  // Apps Script는 이미 들어간 행을 고치지 않으므로, 변환 전에 보내면 구글 뉴스 링크·빈 요약으로 굳어 버린다
+  // (CEO 보고 품질도 같이 떨어짐). 변환이 끝났거나(원문 링크), 원래 원문이거나, 3번 실패로 포기했거나,
+  // 수집된 지 3시간이 지난 기사만 보낸다.
+  if (readyOnly) {
+    fresh = fresh.filter(
+      (r) =>
+        !!r.original_link ||
+        !isGoogleNewsLink(r.link) ||
+        (r.decode_attempts ?? 0) >= MAX_DECODE_ATTEMPTS ||
+        endMs - sqliteUtcToMs(r.first_seen_at) >= INTRADAY_READY_AGE_MS
+    );
+  }
 
   const boilerplate = await getBoilerplateSummaries(db, endMs);
 
@@ -230,11 +259,11 @@ export async function getDailyExportRows(db, { userId, endMs }) {
  * 지난 24시간 수집분을 Apps Script로 보낸다.
  * @returns {Promise<{skipped?:string, sent?:number, originalLinks?:number, response?:any}>}
  */
-export async function sendDailyExport(env, { endMs = Date.now() } = {}) {
+export async function sendDailyExport(env, { endMs = Date.now(), readyOnly = false } = {}) {
   if (!env.EXPORT_WEBHOOK_URL || !env.EXPORT_WEBHOOK_TOKEN) return { skipped: 'NOT_CONFIGURED' };
 
   const userId = Number(env.EXPORT_USER_ID || 1);
-  const rows = await getDailyExportRows(env.DB, { userId, endMs });
+  const rows = await getDailyExportRows(env.DB, { userId, endMs, readyOnly });
   const exportDate = formatKst(endMs).slice(0, 10);
 
   const res = await fetch(env.EXPORT_WEBHOOK_URL, {
@@ -252,5 +281,5 @@ export async function sendDailyExport(env, { endMs = Date.now() } = {}) {
   if (!res.ok || response?.ok === false) {
     throw new Error(`시트 내보내기 실패 (${res.status}): ${JSON.stringify(response).slice(0, 300)}`);
   }
-  return { sent: rows.length, originalLinks: rows.filter((r) => r.linkIsOriginal).length, exportDate, response };
+  return { sent: rows.length, originalLinks: rows.filter((r) => r.linkIsOriginal).length, exportDate, readyOnly, response };
 }

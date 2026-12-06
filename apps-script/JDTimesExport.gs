@@ -18,6 +18,10 @@ const SPREADSHEET_NAME = 'JD Times 수집 기사';
 const ARTICLE_HEADERS = ['수집일시', '발행일시', '피드', '카테고리', '언론사', '제목', '원문링크', '원문여부', '요약', '기사ID'];
 const CEO_SHEET_NAME = 'CEO 보고';
 const CEO_HEADERS = ['보고일', '순위', '분류', '제목', '언론사', '원문링크', '핵심 내용', '선정 이유', '원문 확인', '기사ID'];
+// Today News 대시보드 — 하루 3번(07:30·12:00·16:30 KST) Claude 예약 작업이 한 번에 여러 줄을 추가한다.
+// 섹션: '요약'(뉴스 요약 한 줄씩) / '오늘의 뉴스'(Top10) / '주요 뉴스'(분류별 5건 이내). 같은 생성시각 줄들이 한 회차다.
+const DASHBOARD_SHEET_NAME = 'Today 대시보드';
+const DASHBOARD_HEADERS = ['생성시각', '섹션', '순서', '분류', '제목', '요약', '원문링크', '언론사', '발행일시', '기사ID'];
 
 /** 처음 한 번 실행: 스프레드시트 생성 + 공유 토큰 발급 */
 function setup() {
@@ -27,6 +31,7 @@ function setup() {
   }
   const ss = getSpreadsheet_();
   ensureSheet_(ss, CEO_SHEET_NAME, CEO_HEADERS);
+  ensureSheet_(ss, DASHBOARD_SHEET_NAME, DASHBOARD_HEADERS);
   Logger.log('시트 주소: ' + ss.getUrl());
   Logger.log('토큰(Worker의 EXPORT_WEBHOOK_TOKEN): ' + props.getProperty('SHARED_TOKEN'));
 }
@@ -39,6 +44,8 @@ function doPost(e) {
 
     // 앱의 "CEO Report" 화면용: CEO 보고 탭을 읽어서 최근 보고일 순으로 돌려준다 (읽기 전용)
     if (body.action === 'ceoReport') return json_(readCeoReport_(body.days));
+    // 앱 Today News 대시보드용: 가장 최근 생성 회차를 돌려준다 (읽기 전용)
+    if (body.action === 'todayDashboard') return json_(readTodayDashboard_(body.runs));
 
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const lock = LockService.getScriptLock();
@@ -118,6 +125,54 @@ function readCeoReport_(days) {
   const dates = Array.from(new Set(rows.map(function (r) { return r.date; }))).sort().reverse().slice(0, limit);
   result.reports = dates.map(function (d) {
     return { date: d, items: rows.filter(function (r) { return r.date === d; }).sort(function (a, b) { return a.rank - b.rank; }) };
+  });
+  return result;
+}
+
+/** 날짜 셀(시트가 날짜로 바꿔 저장한 경우 포함) → 'YYYY-MM-DD HH:mm' (KST) */
+function kstDateTime_(raw, display) {
+  if (raw instanceof Date) return Utilities.formatDate(raw, 'Asia/Seoul', 'yyyy-MM-dd HH:mm');
+  return String(display || '').trim();
+}
+
+/** "Today 대시보드" 탭 → 최근 runs개 생성 회차 (최신순). 회차 = 같은 생성시각의 줄들 */
+function readTodayDashboard_(runs) {
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(DASHBOARD_SHEET_NAME);
+  const result = { ok: true, version: 1, spreadsheetUrl: ss.getUrl(), runs: [] };
+  if (!sheet || sheet.getLastRow() < 2) return result;
+
+  const range = sheet.getRange(2, 1, sheet.getLastRow() - 1, DASHBOARD_HEADERS.length);
+  const values = range.getValues();
+  const displays = range.getDisplayValues();
+  const byRun = {};
+  displays.forEach(function (r, i) {
+    const generatedAt = kstDateTime_(values[i][0], r[0]);
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(generatedAt)) return;
+    const item = {
+      section: String(r[1] || '').trim(),
+      order: Number(r[2]) || 0,
+      category: String(r[3] || '').trim(),
+      title: String(r[4] || '').trim(),
+      summary: String(r[5] || '').trim(),
+      link: String(r[6] || '').trim(),
+      source: String(r[7] || '').trim(),
+      publishedAt: kstDateTime_(values[i][8], r[8]),
+      articleId: String(r[9] || '').trim(),
+    };
+    (byRun[generatedAt] = byRun[generatedAt] || []).push(item);
+  });
+
+  const limit = Math.max(1, Math.min(Number(runs) || 1, 9));
+  result.runs = Object.keys(byRun).sort().reverse().slice(0, limit).map(function (t) {
+    const items = byRun[t].sort(function (a, b) { return a.order - b.order; });
+    const pick = function (s) { return items.filter(function (x) { return x.section === s; }); };
+    return {
+      generatedAt: t,
+      summary: pick('요약').map(function (x) { return x.summary || x.title; }).filter(Boolean),
+      top: pick('오늘의 뉴스'),
+      sections: pick('주요 뉴스'),
+    };
   });
   return result;
 }

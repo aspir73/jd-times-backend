@@ -4,8 +4,9 @@ import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
-import { backfillOriginalLinks, isDailyExportRun, sendDailyExport } from './dailyExport.js';
+import { backfillOriginalLinks, isDailyExportRun, isIntradayExportRun, sendDailyExport } from './dailyExport.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
+import { getTodayDashboard } from './todayDashboard.js';
 import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
 
@@ -705,6 +706,18 @@ async function routeAdmin(request, env, admin, pathname) {
       throw err;
     }
   }
+  // Today News 대시보드: 구글 시트 "Today 대시보드" 탭의 가장 최근 회차 (하루 3번 Claude 예약 작업이 채움)
+  if (pathname === '/api/admin/today-dashboard' && method === 'GET') {
+    const url = new URL(request.url);
+    try {
+      return json(await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true' }));
+    } catch (err) {
+      if (err instanceof CeoReportError) {
+        return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
+      }
+      throw err;
+    }
+  }
   if (pathname === '/api/admin/stats' && method === 'GET') {
     return json(await getAdminStats(env.DB));
   }
@@ -926,6 +939,19 @@ export default {
 
   /** Cloudflare Cron Trigger 진입점 (wrangler.toml의 [triggers] crons 설정에 의해 호출됨) */
   async scheduled(event, env, ctx) {
+    // 11:00·16:00 KST(매시 정각 Cron)에는 그 시각의 원래 작업(수집 또는 링크 변환)이 끝난 뒤 시트 내보내기를 한 번 더 한다.
+    // Today News 대시보드 예약 작업(12:00·16:30 KST)이 지난 12시간 기사를 시트에서 읽기 때문 (06:30 내보내기만으로는 오전 기사가 없음).
+    // 이미 시트에 있는 기사ID는 Apps Script가 건너뛰므로 다음 날 06:30 내보내기와 겹쳐도 중복되지 않는다.
+    const intradayExport = isIntradayExportRun(event);
+    const thenIntradayExport = (work) =>
+      intradayExport
+        ? work
+            .catch((err) => console.log('[cron] 작업 실패:', String(err?.message || err))) // 수집이 실패해도 내보내기는 한다
+            .then(() => sendDailyExport(env, { endMs: event.scheduledTime, readyOnly: true }))
+            .then((r) => console.log('[cron] 낮 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
+            .catch((err) => console.log('[cron] 낮 시트 내보내기 실패:', String(err?.message || err)))
+        : work;
+
     if (event.cron === '0 1 * * *') {
       // 01:00 UTC = 오전 10시 KST — Today News 확정 시점.
       // 마감 직전 마지막 수집을 한 번 더 한 뒤(막판에 나온 기사도 놓치지 않도록), 지정 피드의 표시 상태 리셋.
@@ -943,10 +969,13 @@ export default {
     } else if (event.cron === HOURLY_CRON && !isHourlyCollectRun(event.scheduledTime)) {
       // 시간대표(src/collectSchedule.js)에서 수집하지 않는 매시 정각 — 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
       // 수집 Cron 안의 변환 몫(피드 수에 따라 20건 안팎)만으로는 하루 수집량(150건+)을 못 따라가서 추가.
+      // 낮 내보내기가 있는 시각엔 그 요청 1개 몫을 남겨 둔다 (실행당 외부 요청 50개 한도)
       ctx.waitUntil(
-        backfillOriginalLinks(env, DECODE_ONLY_BUDGET)
-          .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
-          .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
+        thenIntradayExport(
+          backfillOriginalLinks(env, intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET)
+            .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
+            .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
+        )
       );
     } else {
       // '0 * * * *' 중 시간대표의 수집 시각(평일 낮 매시, 그 밖 3시간마다), '*/30 21-23 * * *'·'30 0 * * *'(오전 6시30분~10시 KST, 30분마다) 모두 수집만.
@@ -960,12 +989,14 @@ export default {
         // 07:30 KST 이후 아침 수집에서는 오늘 CEO 보고 기사를 Today News 스크랩 + 북마크로 자동 등록
         const autoPick = isCeoAutoPickRun(event);
         ctx.waitUntil(
-          runScheduledArchive(env).then(() =>
-            autoPick
-              ? importCeoPicks(env, { now: event.scheduledTime })
-                  .then((r) => console.log('[cron] CEO 보고 자동 스크랩:', JSON.stringify(r)))
-                  .catch((err) => console.log('[cron] CEO 보고 자동 스크랩 실패:', String(err?.message || err)))
-              : undefined
+          thenIntradayExport(
+            runScheduledArchive(env).then(() =>
+              autoPick
+                ? importCeoPicks(env, { now: event.scheduledTime })
+                    .then((r) => console.log('[cron] CEO 보고 자동 스크랩:', JSON.stringify(r)))
+                    .catch((err) => console.log('[cron] CEO 보고 자동 스크랩 실패:', String(err?.message || err)))
+                : undefined
+            )
           )
         );
       }
