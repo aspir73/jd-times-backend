@@ -138,6 +138,8 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 
 ## 6. 변경 기록 (최근 것 위로)
 
+- 2026-12-06 Today 대시보드 화면 제목 변경(사용자 선택 A안): 핵심 브리핑 / 꼭 볼 기사 Top 10 / 분야별 뉴스 + 기준 시각 표기 + 분야별 뉴스에 Top 10 표시 + ①②③ 번호 제거(frontend). 시트 섹션 값은 그대로
+
 - 2026-12-06 앱 첫 화면을 Today News로 변경(사용자 요청, frontend page.js 기본 pageMode)
 
 - 2026-12-06 Today News 대시보드: 시트 "Today 대시보드" 탭 + Apps Script `todayDashboard` + Worker `/api/admin/today-dashboard` + 11:00·16:00 낮 시트 내보내기(준비된 행만) (backend 0b1472c, 배포) + 프론트 `TodayDashboard.jsx`(frontend 1023653) + claude.ai 예약 작업 2개(07:30·16:30 / 12:00 KST)
