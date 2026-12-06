@@ -8,6 +8,7 @@ import { backfillOriginalLinks, isDailyExportRun, isIntradayExportRun, sendDaily
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
+import { isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
 
@@ -594,9 +595,13 @@ async function handleAddPick(request, env, user) {
   }
 
   // 구글 뉴스 리다이렉트 링크면 원본 기사 URL로 디코딩 시도 (실패해도 조용히 원본 링크 유지)
-  const resolvedLink = await decodeGoogleNewsUrl(link, env);
+  // 외신 제목은 한국어로 번역해서 저장 (메시지로 복사할 때 번역 제목이 나가도록). 링크 디코딩과 동시에 진행
+  const [resolvedLink, storedTitle] = await Promise.all([
+    decodeGoogleNewsUrl(link, env),
+    translateTitleIfForeign(env.AI, title),
+  ]);
 
-  const result = await addPick(env.DB, user.id, { ...body, link: resolvedLink });
+  const result = await addPick(env.DB, user.id, { ...body, title: storedTitle, link: resolvedLink });
   return json(result, 201);
 }
 
@@ -624,6 +629,25 @@ async function handleReorderPicks(request, env, user) {
   return json(result);
 }
 
+// 번역 기능이 생기기 전(2026-12-06)에 스크랩한 외신 제목은 조회할 때 조금씩(한 번에 최대 이만큼) 번역해 DB에 바꿔 둔다
+const TRANSLATE_BACKFILL_PER_REQUEST = 8;
+
+async function translateForeignPickTitles(env, userId, picks) {
+  if (!env.AI) return;
+  const targets = picks.filter((p) => isForeignTitle(p.title)).slice(0, TRANSLATE_BACKFILL_PER_REQUEST);
+  if (!targets.length) return;
+  const translated = await Promise.all(targets.map((p) => translateTitleIfForeign(env.AI, p.title)));
+  const stmts = [];
+  targets.forEach((p, i) => {
+    if (translated[i] === p.title) return;
+    p.title = translated[i];
+    stmts.push(
+      env.DB.prepare('UPDATE picked_articles SET title = ? WHERE user_id = ? AND article_id = ?').bind(translated[i], userId, p.article_id)
+    );
+  });
+  if (stmts.length) await env.DB.batch(stmts);
+}
+
 /** GET /api/picks?period=today|week|month  (기본: 전체) */
 async function handleGetPicks(request, env, user) {
   const url = new URL(request.url);
@@ -638,6 +662,7 @@ async function handleGetPicks(request, env, user) {
   // (구글의 비공식 batchexecute API가 실패할 경우) 기사 하나당 최대 10번까지 순차 재시도가 붙어서
   // Today/주간/월간 조회 자체가 몇십 초씩 걸리는 문제가 있었다(실측 확인).
   const picks = await getPicks(env.DB, user.id, sinceIso);
+  await translateForeignPickTitles(env, user.id, picks);
   const picksWithDisplay = picks.map((p) => ({
     ...p,
     pub_date_display: formatKstDisplay(p.pub_date),
