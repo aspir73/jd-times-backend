@@ -138,6 +138,8 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 
 ## 6. 변경 기록 (최근 것 위로)
 
+- 2026-12-06 앱 첫 화면을 Today News로 변경(사용자 요청, frontend page.js 기본 pageMode)
+
 - 2026-12-06 Today News 대시보드: 시트 "Today 대시보드" 탭 + Apps Script `todayDashboard` + Worker `/api/admin/today-dashboard` + 11:00·16:00 낮 시트 내보내기(준비된 행만) (backend 0b1472c, 배포) + 프론트 `TodayDashboard.jsx`(frontend 1023653) + claude.ai 예약 작업 2개(07:30·16:30 / 12:00 KST)
 
 - 2026-12-06 CEO 보고 분류 7개 순서를 사용자 지정대로 변경(스마트홈·홈AI → 삼성전자 → LG전자 → AI·암호 보안 → 보안사고·정책 → 빅테크·클라우드·AI → 반도체·투자·업계 동향): 예약 작업 프롬프트 번호 참조 전부 갱신 + 프론트엔드 순서
