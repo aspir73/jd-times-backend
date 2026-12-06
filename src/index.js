@@ -9,7 +9,6 @@ import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
 import { isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
-import { importCeoPicks, isCeoAutoPickRun } from './ceoAutoPick.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
 
 /**
@@ -1020,19 +1019,9 @@ export default {
         new Date(event.scheduledTime).getUTCHours() === 21 &&
         new Date(event.scheduledTime).getUTCMinutes() === 0;
       if (!isRedundantHourlyOverlap) {
-        // 07:30 KST 이후 아침 수집에서는 오늘 CEO 보고 기사를 Today News 스크랩 + 북마크로 자동 등록
-        const autoPick = isCeoAutoPickRun(event);
-        ctx.waitUntil(
-          thenIntradayExport(
-            runScheduledArchive(env).then(() =>
-              autoPick
-                ? importCeoPicks(env, { now: event.scheduledTime })
-                    .then((r) => console.log('[cron] CEO 보고 자동 스크랩:', JSON.stringify(r)))
-                    .catch((err) => console.log('[cron] CEO 보고 자동 스크랩 실패:', String(err?.message || err)))
-                : undefined
-            )
-          )
-        );
+        // (2026-12-07) CEO 보고 자동 스크랩(importCeoPicks)은 중단 — "CEO 보고" 탭이 이제 Top 10 전략 인사이트
+        // (대시보드 Top 10과 같은 기사)라서, 북마크로 넣으면 Top 10 자동 스크랩 리셋에서 보호돼 스크랩이 쌓인다.
+        ctx.waitUntil(thenIntradayExport(runScheduledArchive(env)));
       }
     }
   },

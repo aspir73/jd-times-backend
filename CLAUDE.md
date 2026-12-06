@@ -25,6 +25,6 @@ Cloudflare Worker + D1 + KV. 프론트엔드는 별도 저장소 `aspir73/jd-tim
 ## 알아둘 제약
 - Workers 무료 플랜: 계정당 Cron 5개(모두 사용 중 — 새 Cron을 추가하지 말고 기존 Cron에 합친다), 요청당 서브리퀘스트 50개, CPU 10ms.
 - Cron 문자열은 `wrangler.toml`과 `src/index.js`(`HOURLY_CRON`)·`src/dailyExport.js`(`isDailyExportRun`)에서 정확히 같아야 한다.
-- 매일 06:30 KST(21:30 UTC)에 수집 → 구글 시트 내보내기(`src/dailyExport.js`, Apps Script는 `apps-script/JDTimesExport.gs`). Apps Script를 고치면 사용자가 직접 "새 버전으로 배포"해야 반영된다. (07:00 KST에 도는 CEO 보고 선정 작업보다 30분 먼저 끝내두기 위한 시각 — 바꾸려면 `src/dailyExport.js`의 `isDailyExportRun`과 `wrangler.toml`의 Cron 둘 다 맞춰 바꿀 것.)
-- 매일 07:00 KST에 Claude 예약 작업이 시트를 읽어 CEO 보고 기사를 고르고 메일을 보낸다(이 저장소 코드는 바꾸지 않음). 앱은 `/api/admin/ceo-report`로 그 결과를 읽는다.
+- 매일 06:30 KST(21:30 UTC)에 수집 → 구글 시트 내보내기(`src/dailyExport.js`, Apps Script는 `apps-script/JDTimesExport.gs`). Apps Script를 고치면 사용자가 직접 "새 버전으로 배포"해야 반영된다. (07:00 KST 대시보드 회차보다 30분 먼저 끝내두기 위한 시각 — 바꾸려면 `src/dailyExport.js`의 `isDailyExportRun`과 `wrangler.toml`의 Cron 둘 다 맞춰 바꿀 것.)
+- 하루 3번(07:00·12:00·16:30 KST) Claude 예약 작업이 시트를 읽어 "Today 대시보드" 탭(Top 10 등)과 "CEO 보고" 탭(같은 Top 10의 전략 인사이트, 분류 열 = '회차 HH:mm')에 행을 추가한다(이 저장소 코드는 바꾸지 않음, 메일 없음). 앱은 `/api/admin/today-dashboard`·`/api/admin/ceo-report`로 읽는다. 옛 07:00 CEO 선정 작업·메일은 2026-12-07 중단.
 - 테스트: `npm test` (node:test).

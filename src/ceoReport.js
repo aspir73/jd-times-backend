@@ -1,5 +1,6 @@
 /**
- * 앱 "CEO Report" 화면용 — 구글 시트 "CEO 보고" 탭(매일 07:30 Claude 예약 작업이 채움)을
+ * 앱 "Top 10 전략 인사이트" 화면용 — 구글 시트 "CEO 보고" 탭(하루 3번 07:00·12:00·16:30 Today 대시보드
+ * 예약 작업이 그 회차 Top 10의 인사이트를 채움, 분류 열 = '회차 HH:mm')을
  * Apps Script 웹 앱(EXPORT_WEBHOOK_URL, action: 'ceoReport')으로 읽어온다.
  * Apps Script 호출이 1~3초 걸려서 KV에 10분 캐시한다 (?force=true면 새로 읽음).
  */
