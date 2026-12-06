@@ -25,6 +25,8 @@ test('today dashboard: reads the latest run via Apps Script and caches it', asyn
     assert.equal(posted.action, 'todayDashboard');
     assert.equal(posted.token, 'secret');
     assert.deepEqual(r.run, run);
+    assert.deepEqual(r.runs, [run]);
+    assert.ok(posted.runs > 1); // 회차 탭용 최근 회차
     await getTodayDashboard({ ...ENV, RSS_CACHE: kv });
     assert.equal(calls, 1); // 캐시
     await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { force: true });
