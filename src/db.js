@@ -4,10 +4,18 @@ import { computeDigestDate } from './utils/digestDate.js';
 // 피드 카탈로그 (RSS 주소당 1행, 사용자 공용)
 // ============================================================
 
-/** Cron 수집 대상: 구독자가 한 명이라도 있는 피드만 (아무도 안 보는 피드는 수집 비용 낭비) */
+/**
+ * Cron 수집 대상: 활성 어드민이 구독한 피드만.
+ * (2026-12-08부터 회원은 어드민이 설정한 피드만 보므로, 회원이 예전에 직접 등록해 둔 피드는 수집하지 않는다 — 외부 요청 낭비)
+ */
 export async function getSubscribedFeeds(db) {
   const { results } = await db
-    .prepare('SELECT * FROM feeds WHERE id IN (SELECT DISTINCT feed_id FROM user_feeds) ORDER BY id')
+    .prepare(
+      `SELECT * FROM feeds WHERE id IN (
+         SELECT DISTINCT uf.feed_id FROM user_feeds uf JOIN users u ON u.id = uf.user_id
+         WHERE u.role = 'admin' AND u.status = 'active'
+       ) ORDER BY id`
+    )
     .all();
   return results;
 }
@@ -204,7 +212,7 @@ export async function bulkUpsertArticleStatus(db, userId, articleIds, { isRead, 
  * 주의: Today News의 영구 기록(picked_articles)은 절대 건드리지 않는다. 어제자 다이제스트는
  * 그대로 보존되고, 여기서는 오직 브라우즈 화면에 보이는 실시간 별/리본 아이콘 상태만 리셋한다.
  */
-export async function resetDailyMarkers(db, feedTitles) {
+export async function resetDailyMarkers(db, feedTitles, { ownerId = null } = {}) {
   if (!feedTitles || feedTitles.length === 0) return { updated: 0 };
 
   const placeholders = feedTitles.map(() => '?').join(',');
@@ -215,12 +223,13 @@ export async function resetDailyMarkers(db, feedTitles) {
        WHERE (is_picked = 1 OR is_bookmarked = 1)
          AND EXISTS (
            SELECT 1 FROM archived_articles a
-           JOIN user_feeds uf ON uf.feed_id = a.feed_id AND uf.user_id = user_article_status.user_id
+           JOIN user_feeds uf ON uf.feed_id = a.feed_id AND uf.user_id IN (user_article_status.user_id, ?)
            WHERE a.article_id = user_article_status.article_id
              AND uf.title IN (${placeholders})
          )`
     )
-    .bind(...feedTitles)
+    // 회원은 피드 주인(어드민)의 피드를 보므로 그 피드 이름 기준으로도 리셋 (ownerId 없으면 자기 피드만)
+    .bind(ownerId ?? -1, ...feedTitles)
     .run();
 
   return { updated: result.meta.changes ?? 0 };

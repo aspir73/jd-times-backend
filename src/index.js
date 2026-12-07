@@ -6,6 +6,7 @@ import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
 import { backfillOriginalLinks, sendDailyExport } from './dailyExport.js';
 import { CRON, planCronRun } from './cronPlan.js';
+import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
@@ -36,7 +37,6 @@ import {
   getPriorityFeedIds,
   recordFeedFetchResults,
   getUserFeeds,
-  getUserFeed,
   subscribeUserToFeed,
   updateUserFeed,
   unsubscribeUserFeed,
@@ -216,11 +216,12 @@ async function handleGoogleLogin(request, env) {
  */
 async function collectUserClusters(env, ctx, user, { feedId, category, windowHours, force = false }) {
   let feeds;
+  // 회원은 어드민이 공개한 피드, 어드민은 자기 피드 (src/memberFeeds.js)
   if (feedId) {
-    const feed = await getUserFeed(env.DB, user.id, feedId);
+    const feed = await getVisibleFeed(env, user, feedId);
     feeds = feed ? [feed] : [];
   } else {
-    feeds = await getUserFeeds(env.DB, user.id, category);
+    feeds = await getVisibleFeeds(env, user, category);
   }
 
   if (feeds.length === 0) {
@@ -763,6 +764,12 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
     }
   }
   // 긴급 속보 카드 (앱이 열려 있는 동안 몇 분마다 확인) + 푸시 알림 구독
+  // 회원 공개 피드 설정: PUT /api/admin/member-feeds/:feedId { visible: true|false }
+  const memberFeedMatch = pathname.match(/^\/api\/admin\/member-feeds\/(\d+)$/);
+  if (memberFeedMatch && method === 'PUT') {
+    const body = await readJson(request);
+    return json(await setMemberVisible(env, memberFeedMatch[1], body?.visible !== false));
+  }
   if (pathname === '/api/admin/breaking' && method === 'GET') {
     return json({ breaking: await getBreaking(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
   }
@@ -947,10 +954,14 @@ async function routeUser(request, env, ctx, user, pathname) {
   }
   if (pathname === '/api/feeds' && method === 'GET') {
     const category = new URL(request.url).searchParams.get('category');
-    return json({ feeds: await getUserFeeds(env.DB, user.id, category) });
+    return json({ feeds: await getVisibleFeeds(env, user, category), canManageFeeds: user.role === 'admin' });
+  }
+  // 피드 추가·수정·삭제는 어드민만 (2026-12-08 사용자 요청 — 회원은 어드민이 설정한 피드의 뉴스만 봄)
+  if ((pathname === '/api/feeds' || /^\/api\/feeds\/\d+$/.test(pathname)) && method !== 'GET' && user.role !== 'admin') {
+    return json({ error: 'FEEDS_ADMIN_ONLY' }, 403);
   }
   if (pathname === '/api/feeds' && method === 'POST') {
-    return createFeedForUser(env, user.id, await readJson(request), { enforceLimit: user.role !== 'admin' });
+    return createFeedForUser(env, user.id, await readJson(request), { enforceLimit: false });
   }
 
   const feedIdMatch = pathname.match(/^\/api\/feeds\/(\d+)$/);
@@ -1040,7 +1051,7 @@ export default {
     // 00:00 KST — 스크랩 마감(그날 23:59)이 지난 직후 '보안'·'LG전자' 피드 기사의 스크랩/북마크 표시 상태 리셋
     if (plan.markerReset) {
       ctx.waitUntil(
-        resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES)
+        getFeedOwnerId(env.DB).then((ownerId) => resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES, { ownerId }))
           .then((r) => console.log('[cron] 보안·LG전자 표시 리셋:', JSON.stringify(r)))
           .catch((err) => console.log('[cron] 표시 리셋 실패:', String(err?.message || err)))
       );
