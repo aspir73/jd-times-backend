@@ -26,6 +26,9 @@ test('feeds are fetched through the NAS relay /rss first', async () => {
     const items = await fetchArticlesForFeed({ id: 1, title: 'f', rss_url: GN }, env, true);
     assert.equal(items.length, 1);
     assert.equal(calls.length, 1);
+    assert.ok(![...env.RSS_CACHE.m.keys()].some((k) => k.startsWith('rss:')), 'no KV write by default (KV write quota)');
+    await fetchArticlesForFeed({ id: 1, title: 'f', rss_url: GN }, env, true, { writeCache: true });
+    calls.splice(1);
     const u = new URL(calls[0].url);
     assert.equal(u.origin + u.pathname, 'https://relay.example/rss');
     assert.equal(u.searchParams.get('url'), GN);

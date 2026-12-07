@@ -72,6 +72,21 @@ test('backfill stores the relay summary; re-collection with an empty RSS summary
   assert.equal(get().summary, 'RSS 요약입니다');
 });
 
+test('archive: unchanged articles are not rewritten (D1 daily write quota)', async () => {
+  const db = fakeD1();
+  const link = 'https://news.google.com/rss/articles/CBMi2?oc=5';
+  const a = { articleId: 'b1', feedId: 1, title: '기사', link, summary: '' };
+  assert.deepEqual(await upsertArchivedArticles(db, [a]), { written: 1, skipped: 0 });
+  assert.deepEqual(await upsertArchivedArticles(db, [a]), { written: 0, skipped: 1 });
+  assert.deepEqual(await upsertArchivedArticles(db, [{ ...a, title: '[중국] 번역 제목' }]), { written: 1, skipped: 0 });
+  assert.deepEqual(await upsertArchivedArticles(db, [{ ...a, title: '[중국] 번역 제목', embedding: [0.1, 0.2] }]), { written: 1, skipped: 0 });
+  // 임베딩이 이미 있으면 같은 기사가 임베딩 없이 다시 들어와도 안 쓴다
+  assert.deepEqual(await upsertArchivedArticles(db, [{ ...a, title: '[중국] 번역 제목' }]), { written: 0, skipped: 1 });
+  const row = db.sqlite.prepare(`SELECT title, embedding FROM archived_articles WHERE article_id='b1'`).get();
+  assert.equal(row.title, '[중국] 번역 제목');
+  assert.equal(row.embedding, '[0.1,0.2]');
+});
+
 test('a description that only repeats the headline is not used as a summary', () => {
   const title = '[단독] LG전자, HVAC 신기술 R&D조직 신설…AIDC 냉각 시장 선점한다';
   assert.equal(summaryUnlessTitle(title, title), '');

@@ -14,6 +14,7 @@ import { hashArticleId } from './utils/hash.js';
 export const BREAKING_KEY = 'breaking:v1';
 const KEEP_SECONDS = 3 * 24 * 3600;
 const SHOW_MS = 6 * 3600 * 1000; // 마지막으로 조건을 만족한 뒤 6시간 동안 카드 표시
+const REWRITE_MS = 3600 * 1000; // 같은 사건이면 lastSeenAt은 1시간에 한 번만 갱신 (카드 표시는 최대 1시간 일찍 끝날 수 있음)
 const SCAN_HOURS = 6; // 같은 사건 묶기(매체 수 세기)에 보는 범위
 const FRESH_HOURS = 3; // 후보 기사는 최근 3시간 안에 처음 수집된 것
 const NOTIFIED_KEEP = 40;
@@ -213,7 +214,12 @@ export async function detectBreaking(env, { now = Date.now(), extraArticles = []
   const alreadyNotified = state.notified.some((n) => n.articleId === found.articleId || sameEvent(tokens, new Set(n.tokens || [])));
 
   if (sameAsCurrent) {
-    // 같은 사건이 계속 보도됨 → 카드만 갱신 (매체 수가 늘었으면 그 기사로), 알림은 다시 안 보냄
+    // 같은 사건이 계속 보도됨 → 카드만 갱신 (매체 수가 늘었으면 그 기사로), 알림은 다시 안 보냄.
+    // 바뀐 게 없고 마지막 갱신이 1시간 안이면 KV에 다시 쓰지 않는다 (하루 쓰기 1,000번 한도, 2026-12-08)
+    const better = found.outlets > (cur.outlets || 0);
+    if (!better && now - (cur.lastSeenAt || cur.detectedAt) < REWRITE_MS) {
+      return { found: true, updated: false, title: cur.title, outlets: cur.outlets };
+    }
     state.current = { ...cur, ...(found.outlets >= (cur.outlets || 0) ? found : {}), detectedAt: cur.detectedAt, lastSeenAt: now };
     await env.RSS_CACHE.put(BREAKING_KEY, JSON.stringify(state), { expirationTtl: KEEP_SECONDS });
     return { found: true, updated: true, title: state.current.title, outlets: state.current.outlets };

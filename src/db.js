@@ -89,7 +89,8 @@ export async function recordFeedFetchResults(db, results) {
  */
 const USER_FEED_SELECT = `
   SELECT f.id, uf.title, f.type, COALESCE(uf.keyword, f.keyword) AS keyword, f.rss_url, uf.category,
-         uf.created_at, f.title AS catalog_title, f.category AS catalog_category
+         uf.created_at, f.title AS catalog_title, f.category AS catalog_category,
+         f.last_fetch_at, f.last_fetch_ok
   FROM user_feeds uf JOIN feeds f ON f.id = uf.feed_id`;
 
 export async function getUserFeeds(db, userId, category = null) {
@@ -313,17 +314,56 @@ function toEmbeddingColumn(embedding) {
 }
 
 /**
- * 기사 배열을 아카이브에 upsert (있으면 last_seen_at만 갱신, 없으면 신규 삽입).
- * 배치를 너무 크게 묶으면 D1 제한에 걸릴 수 있어 작은 청크로 나눠 처리.
+ * 이미 아카이브에 있는 기사의 비교용 정보 (article_id → { title, summary, hasEmbedding }).
+ * 행 읽기는 하루 500만 행까지라 넉넉하고, 쓰기(하루 10만 행)를 아끼는 데 쓴다.
  */
-export async function upsertArchivedArticles(db, articles) {
-  if (!articles || articles.length === 0) return;
+export async function getArchivedState(db, articleIds) {
+  const ids = [...new Set((articleIds || []).filter(Boolean))];
+  const out = new Map();
+  const CHUNK = 90; // D1 바인딩 변수 100개 제한
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const chunk = ids.slice(i, i + CHUNK);
+    const { results } = await db
+      .prepare(
+        `SELECT article_id, title, summary, embedding IS NOT NULL AS has_embedding
+           FROM archived_articles WHERE article_id IN (${chunk.map(() => '?').join(',')})`
+      )
+      .bind(...chunk)
+      .all();
+    for (const r of results || []) {
+      out.set(r.article_id, { title: r.title, summary: r.summary || '', hasEmbedding: Boolean(r.has_embedding) });
+    }
+  }
+  return out;
+}
+
+/** 이미 저장된 기사인데 바뀐 게 없으면(제목 같음, 새 요약·새 임베딩 없음) 다시 쓸 필요가 없다 */
+export function needsArchiveWrite(article, existing) {
+  if (!existing) return true;
+  if (article.title !== existing.title) return true;
+  if (article.summary && article.summary !== existing.summary) return true; // RSS가 진짜 요약을 주면 갱신 (빈 요약은 무시)
+  if (article.embedding != null && !existing.hasEmbedding) return true;
+  return false;
+}
+
+/**
+ * 기사 배열을 아카이브에 반영 — 새 기사는 넣고, 이미 있는 기사는 바뀐 것만 고친다.
+ * 예전엔 수집할 때마다 RSS에 보이는 기사 전부(한 번에 2~3천 건)를 last_seen_at 갱신으로 다시 써서
+ * D1 무료 한도(하루 쓰기 10만 행)의 70%를 썼다 (2026-12-08). archived_articles.last_seen_at은 읽는 곳이 없다.
+ * 배치를 너무 크게 묶으면 D1 제한에 걸릴 수 있어 작은 청크로 나눠 처리.
+ * @param {Map} [existing] getArchivedState 결과 (이미 조회했으면 넘겨서 중복 조회를 피한다)
+ */
+export async function upsertArchivedArticles(db, articles, existing = null) {
+  if (!articles || articles.length === 0) return { written: 0, skipped: 0 };
+
+  const valid = articles.filter((a) => a.articleId && a.title && a.link);
+  const state = existing || (await getArchivedState(db, valid.map((a) => a.articleId)));
+  const toWrite = valid.filter((a) => needsArchiveWrite(a, state.get(a.articleId)));
 
   const CHUNK = 20;
-  for (let i = 0; i < articles.length; i += CHUNK) {
-    const chunk = articles.slice(i, i + CHUNK);
+  for (let i = 0; i < toWrite.length; i += CHUNK) {
+    const chunk = toWrite.slice(i, i + CHUNK);
     const statements = chunk
-      .filter((a) => a.articleId && a.title && a.link)
       .map((a) => {
         const epoch = a.pubDate ? Date.parse(a.pubDate) : NaN;
         return db
@@ -354,6 +394,7 @@ export async function upsertArchivedArticles(db, articles) {
       });
     if (statements.length > 0) await db.batch(statements);
   }
+  return { written: toWrite.length, skipped: valid.length - toWrite.length };
 }
 
 /**

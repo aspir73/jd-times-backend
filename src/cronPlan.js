@@ -7,6 +7,8 @@
  * - 그 밖의 정각은 시간대표(src/collectSchedule.js)대로 수집, 수집하지 않는 정각엔 원문 링크 변환만
  * - 그 밖의 30분엔 아무것도 하지 않음
  * - 06:30 시트 내보내기, 11:00·16:00 낮 시트 내보내기, 00:00 보안·LG전자 표시 리셋
+ * - RSS 원본 KV 캐시(장애 때 마지막 수단)는 0·6·12·18시 정각 수집 때만 갱신 (2026-12-08 KV 하루 쓰기 1,000번 한도 —
+ *   예전엔 수집마다 구글 뉴스 피드 수(약 25개)만큼 썼다)
  * 바뀐 점: 07:00·08:00·10:00은 예전엔 링크 변환과 수집이 Cron 두 개로 따로 돌았지만, 이제 한 번의 실행(외부 요청 50개 한도)이라
  * 수집만 한다(수집 안에도 링크 변환 몫이 있음). 변환 전용 실행 한 번이 최대 675건을 처리해 하루 수집량(150건 안팎)에 충분하다.
  */
@@ -21,7 +23,7 @@ const MORNING_END = 10 * 60; // 10:00 KST
 
 /**
  * @param {number} scheduledTime epoch ms (event.scheduledTime)
- * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean}}
+ * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean, rssCacheWrite: boolean}}
  */
 export function planCronRun(scheduledTime) {
   const kst = new Date(scheduledTime + KST_OFFSET_MS);
@@ -41,5 +43,6 @@ export function planCronRun(scheduledTime) {
     dailyExport: h === 6 && !onTheHour,
     intradayExport: onTheHour && INTRADAY_EXPORT_HOURS_KST.has(h),
     markerReset: onTheHour && h === 0,
+    rssCacheWrite: work === 'collect' && onTheHour && h % 6 === 0,
   };
 }

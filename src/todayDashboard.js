@@ -8,7 +8,17 @@ import { CeoReportError, getCeoReport } from './ceoReport.js';
 
 // 시트를 읽은 결과는 KV에 오래 두고(2일), 5분이 지난 저장본은 일단 그대로 돌려준 뒤 뒤에서 새로 읽는다(stale-while-revalidate).
 // 대시보드는 하루 3번만 바뀌는데 Apps Script 호출이 1~3초(쉬었다 부르면 더) 걸려 앱 진입이 느렸다 (2026-12-07 사용자 요청).
+// 저장본을 새로 읽는 간격: 회차가 만들어지는 시간대(07:00·12:00·16:30부터 1시간)엔 5분, 그 밖엔 1시간.
+// 다시 읽을 때마다 KV에 쓰므로(하루 1,000번 한도, 2026-12-08) 바뀔 일이 없는 시간엔 덜 읽는다. 새로고침 버튼(force)은 언제나 새로 읽음.
 const FRESH_MS = 5 * 60 * 1000;
+const QUIET_FRESH_MS = 60 * 60 * 1000;
+const RUN_WINDOWS_KST = [7 * 60, 12 * 60, 16 * 60 + 30]; // 분
+
+export function freshMsAt(now) {
+  const kst = new Date(now + 9 * 3600 * 1000);
+  const minute = kst.getUTCHours() * 60 + kst.getUTCMinutes();
+  return RUN_WINDOWS_KST.some((start) => minute >= start && minute < start + 60) ? FRESH_MS : QUIET_FRESH_MS;
+}
 const STORE_TTL_SECONDS = 2 * 24 * 60 * 60;
 const CACHE_KEY = 'today_dashboard:v4'; // v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08)
 // 앱 회차 탭(07:00·12:00·16:30)용으로 최근 회차를 몇 개 함께 받는다 (오늘 3회 + 어제 몇 회)
@@ -48,7 +58,7 @@ export function attachInsights(runs, reports) {
 
 async function fetchFromSheet(env) {
   // 인사이트도 같이 읽는다(실패해도 대시보드는 보여 줌)
-  const ceoPromise = getCeoReport(env, { days: 3, force: true }).catch((err) => {
+  const ceoPromise = getCeoReport(env, { days: 3, force: true, store: false }).catch((err) => {
     console.log('[today-dashboard] 인사이트 읽기 실패:', String(err?.message || err));
     return null;
   });
@@ -101,7 +111,7 @@ export async function getTodayDashboard(env, { force = false, ctx, now = Date.no
   }
   if (cached) {
     const { storedAt, ...result } = cached;
-    if (now - (storedAt || 0) < FRESH_MS) return { ...result, stale: false };
+    if (now - (storedAt || 0) < freshMsAt(now)) return { ...result, stale: false };
     if (ctx?.waitUntil) {
       ctx.waitUntil(fetchFromSheet(env).catch((err) => console.log('[today-dashboard] 뒤에서 새로 읽기 실패:', String(err?.message || err))));
       return { ...result, stale: true };

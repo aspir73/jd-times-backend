@@ -49,6 +49,7 @@ import {
   getPicks,
   updatePickOrder,
   upsertArchivedArticles,
+  getArchivedState,
   getArchivedArticles,
   resetDailyMarkers,
   listUsersWithStats,
@@ -164,6 +165,8 @@ const DEFAULT_WINDOW_HOURS = 24 * 2; // 기본 표시 기간: 2일 (Workers 무�
 
 /** '보안'/'LG전자' 피드(사용자가 정한 피드 이름 기준) — 임베딩 클러스터링 대상 & 매일 자정(23:59 마감 후) 스크랩/북마크 리셋 대상 */
 const PRIORITY_FEED_TITLES = ['보안', 'LG전자'];
+// 정기 수집이 이 시간 안에 받은 피드는 앱 요청에서 다시 받지 않는다 (구글 뉴스 RSS는 기사를 보통 몇 시간 늦게 보여 줘서 30분 차이는 거의 없다)
+const LIVE_SKIP_AFTER_CRON_MS = 30 * 60 * 1000;
 
 /** 일반 사용자가 스스로 구독할 수 있는 피드 수 상한 (사용자가 늘어도 Cron 수집량이 폭증하지 않게). 어드민 API는 제한 없음 */
 const MAX_FEEDS_PER_USER = 50;
@@ -235,7 +238,12 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
   //    구글 뉴스 피드만 실시간으로 받는다. 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 정기 수집이 NAS로 묶어 받아
   //    아카이브에 저장해 두므로 아래 2)의 아카이브 병합으로 보인다 — 앱 요청마다 매체 수만큼 외부 요청을 쓰면
   //    실행당 50개 한도를 넘기 때문.
-  const liveFeeds = feeds.filter((feed) => isGoogleNewsFeed(feed));
+  //    정기 수집이 30분 안에 받아 둔 피드는 아카이브에 이미 있으니 다시 받지 않는다(새로고침 force는 예외).
+  //    예전엔 수집이 KV 캐시를 매번 써서 15분 안이면 캐시로 응답했는데, KV 쓰기 한도(하루 1,000번) 때문에 바꿨다 (2026-12-08).
+  const recentMs = Date.now() - LIVE_SKIP_AFTER_CRON_MS;
+  const liveFeeds = feeds.filter(
+    (feed) => isGoogleNewsFeed(feed) && (force || !(feed.last_fetch_ok && Number(feed.last_fetch_at) >= recentMs))
+  );
   const settledResults = await Promise.allSettled(
     liveFeeds.map((feed) =>
       fetchArticlesForFeed(
@@ -840,7 +848,7 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
 // ============================================================
 
 /** Cron 트리거: 구독자가 있는 모든 피드를 강제 수집해서 아카이브에 반영 (사람이 앱을 안 열어도 실행됨) */
-async function runScheduledArchive(env) {
+async function runScheduledArchive(env, { writeCache = false } = {}) {
   const feeds = await getSubscribedFeeds(env.DB);
   if (feeds.length === 0) return;
 
@@ -849,7 +857,7 @@ async function runScheduledArchive(env) {
   const googleFeeds = feeds.filter((feed) => isGoogleNewsFeed(feed));
   const outletFeeds = feeds.filter((feed) => !isGoogleNewsFeed(feed));
   const [settled, outletResults] = await Promise.all([
-    Promise.allSettled(googleFeeds.map((feed) => fetchArticlesForFeed(feed, env, true))), // force=true: 캐시 무시하고 매번 새로 수집
+    Promise.allSettled(googleFeeds.map((feed) => fetchArticlesForFeed(feed, env, true, { writeCache }))), // force=true: 캐시 무시하고 매번 새로 수집 (KV 저장은 하루 4번)
     outletFeeds.length ? fetchOutletFeedsViaNas(outletFeeds, env) : new Map(),
   ]);
 
@@ -885,7 +893,9 @@ async function runScheduledArchive(env) {
   // (Cron은 사용자 요청을 기다리게 하지 않으니, 실시간 요청에서 못 다 채운 나머지를 여기서 채운다.
   //  실시간 응답이 임베딩 계산 때문에 느려지거나 타임아웃 나는 걸 막기 위한 구조.)
   const priorityFeedIds = await getPriorityFeedIds(env.DB, PRIORITY_FEED_TITLES);
-  const priorityItems = withIds.filter((a) => priorityFeedIds.has(a.feedId));
+  // 이미 아카이브에 있는 기사 — 임베딩이 있으면 다시 계산하지 않고, 바뀐 게 없으면 다시 쓰지 않는다 (2026-12-08 D1 한도)
+  const archived = await getArchivedState(env.DB, withIds.map((a) => a.articleId));
+  const priorityItems = withIds.filter((a) => priorityFeedIds.has(a.feedId) && !archived.get(a.articleId)?.hasEmbedding);
   const EMBEDDING_BATCH_SIZE = 50;
   for (let i = 0; i < priorityItems.length; i += EMBEDDING_BATCH_SIZE) {
     const batch = priorityItems.slice(i, i + EMBEDDING_BATCH_SIZE);
@@ -897,7 +907,7 @@ async function runScheduledArchive(env) {
       a.embedding = vectors[idx] ?? null;
     });
   }
-  console.log('[cron] 임베딩 사전 계산:', priorityItems.filter((a) => a.embedding).length, '/', priorityItems.length);
+  console.log('[cron] 임베딩 사전 계산(새 기사만):', priorityItems.filter((a) => a.embedding).length, '/', priorityItems.length);
 
   // 중국어 기사 제목은 번역 제목으로 저장 (시트 내보내기·대시보드·긴급 속보에도 번역 제목이 나가도록)
   try {
@@ -906,7 +916,8 @@ async function runScheduledArchive(env) {
   } catch (err) {
     console.log('[cron] 중국어 제목 번역 실패(무시):', String(err?.message || err));
   }
-  await upsertArchivedArticles(env.DB, withIds);
+  const saved = await upsertArchivedArticles(env.DB, withIds, archived);
+  console.log('[cron] 아카이브 반영:', JSON.stringify(saved));
   await recordFeedFetchResults(env.DB, fetchResults);
 
   // 새 기사 링크를 원문 주소로 조금씩 변환 (07시 시트 내보내기·CEO 기사 선정에서 원문을 직접 읽기 위함).
@@ -1093,7 +1104,7 @@ export default {
       // 06:30 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다 (07:00 대시보드 회차보다 먼저)
       ctx.waitUntil(
         thenBreaking(
-          runScheduledArchive(env)
+          runScheduledArchive(env, { writeCache: plan.rssCacheWrite })
             .then(() => sendDailyExport(env, { endMs: event.scheduledTime }))
             .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
             .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
@@ -1101,7 +1112,7 @@ export default {
       );
     } else {
       // 수집 (06:30~10:00 KST는 30분마다, 그 밖엔 시간대표의 수집 시각)
-      ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env))));
+      ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env, { writeCache: plan.rssCacheWrite }))));
     }
   },
 };

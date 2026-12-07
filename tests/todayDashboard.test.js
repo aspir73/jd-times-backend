@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getTodayDashboard, attachInsights } from '../src/todayDashboard.js';
+import { getTodayDashboard, attachInsights, freshMsAt } from '../src/todayDashboard.js';
 
 function fakeKv() {
   const store = new Map();
@@ -68,10 +68,10 @@ test('today dashboard: stale copy is returned at once and refreshed in the backg
     assert.equal(first.run.generatedAt, 'run-1');
     assert.equal(first.stale, false);
 
-    // 5분 넘게 지남 → 저장본(run-1)을 바로 주고, 뒤에서 새로 읽음
+    // 신선 기간(회차 시간대 5분, 그 밖 1시간)이 지남 → 저장본(run-1)을 바로 주고, 뒤에서 새로 읽음
     const pending = [];
     const ctx = { waitUntil: (p) => pending.push(p) };
-    const stale = await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { now: t0 + 10 * 60 * 1000, ctx });
+    const stale = await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { now: t0 + 2 * 3600 * 1000, ctx });
     assert.equal(stale.run.generatedAt, 'run-1');
     assert.equal(stale.stale, true);
     await Promise.all(pending);
@@ -101,4 +101,13 @@ test('today dashboard: Top 10 items get the CEO 보고 insight by article id and
   assert.equal(out[0].top[2].insight, undefined);
   assert.equal(out[1].top[0].insight.core, '어제');
   assert.deepEqual(attachInsights(runs, null)[0].top[0], { articleId: 'a1', title: 'A' });
+});
+
+test('today dashboard: re-reads every 5 min only around run times, hourly otherwise (KV write quota)', () => {
+  const kst = (t) => Date.parse(`2026-12-08T${t}:00+09:00`);
+  assert.equal(freshMsAt(kst('07:20')), 5 * 60 * 1000);
+  assert.equal(freshMsAt(kst('12:59')), 5 * 60 * 1000);
+  assert.equal(freshMsAt(kst('16:45')), 5 * 60 * 1000);
+  assert.equal(freshMsAt(kst('10:00')), 60 * 60 * 1000);
+  assert.equal(freshMsAt(kst('23:00')), 60 * 60 * 1000);
 });

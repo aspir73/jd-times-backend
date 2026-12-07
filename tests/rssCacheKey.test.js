@@ -53,9 +53,12 @@ test('a feed with a very long search query is collected and cached', async () =>
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(RSS_XML, { status: 200 });
   try {
-    const articles = await fetchArticlesForFeed({ id: 21, rss_url: LONG_URL, title: '보안', category: '보안' }, { RSS_CACHE: kv });
+    const feed = { id: 21, rss_url: LONG_URL, title: '보안', category: '보안' };
+    const articles = await fetchArticlesForFeed(feed, { RSS_CACHE: kv });
     assert.equal(articles.length, 1);
     assert.match(articles[0].title, /AI 에이전트/);
+    assert.equal(kv.store.size, 0); // 기본은 KV에 안 씀 (하루 쓰기 한도)
+    await fetchArticlesForFeed(feed, { RSS_CACHE: kv }, true, { writeCache: true });
     assert.equal(kv.store.size, 1);
   } finally {
     globalThis.fetch = realFetch;

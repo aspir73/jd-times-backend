@@ -106,7 +106,7 @@ function isFreshEntry(entry) {
  * @param {KVNamespace} kv - env.RSS_CACHE 바인딩
  * @returns {Promise<string>} 원본 XML 텍스트
  */
-export async function fetchRssWithCache(rssUrl, kv, force = false) {
+export async function fetchRssWithCache(rssUrl, kv, force = false, { writeCache = true } = {}) {
   const cacheKey = await rssCacheKey('rss', rssUrl);
 
   if (!force) {
@@ -128,7 +128,7 @@ export async function fetchRssWithCache(rssUrl, kv, force = false) {
 
     if (res.ok) {
       const xmlText = await res.text();
-      await writeCacheEntry(kv, cacheKey, { xml: xmlText, fetchedAt: Date.now() });
+      if (writeCache) await writeCacheEntry(kv, cacheKey, { xml: xmlText, fetchedAt: Date.now() });
       return xmlText;
     }
 
@@ -149,7 +149,7 @@ export async function fetchRssWithCache(rssUrl, kv, force = false) {
  * @param {string} apiKey - rss2json.com 무료 계정에서 발급받은 API 키 (없으면 최근 10건만 조회 가능)
  * @param {KVNamespace} kv
  */
-export async function fetchViaRss2Json(rssUrl, apiKey, kv, force = false) {
+export async function fetchViaRss2Json(rssUrl, apiKey, kv, force = false, { writeCache = true } = {}) {
   const cacheKey = await rssCacheKey('rss2json', rssUrl);
 
   if (!force) {
@@ -176,7 +176,7 @@ export async function fetchViaRss2Json(rssUrl, apiKey, kv, force = false) {
     throw new Error(`rss2json returned error: ${data.message || 'unknown'}`);
   }
 
-  await writeCacheEntry(kv, cacheKey, { items: data.items, fetchedAt: Date.now() });
+  if (writeCache) await writeCacheEntry(kv, cacheKey, { items: data.items, fetchedAt: Date.now() });
   return data.items;
 }
 
@@ -261,10 +261,11 @@ const NAS_RSS_TIMEOUT_MS = 10000;
 /**
  * NAS 릴레이의 /rss 경로로 구글 뉴스 RSS를 받는다. 릴레이 주소는 링크 변환과 같은 KV 키(…/decode)에서
  * 경로만 /rss로 바꿔 쓴다. 구글 뉴스가 아닌 주소, 릴레이 미설정·장애, <rss가 아닌 응답이면 null.
- * 성공하면 직접 수집과 같은 캐시 키에 저장해 두어 이후 장애 때 만료 캐시 폴백에도 쓰인다.
+ * writeCache면 직접 수집과 같은 캐시 키에 저장해 두어 이후 장애 때 만료 캐시 폴백에도 쓰인다
+ * (KV 쓰기 한도 때문에 정기 수집 중 하루 4번만 — src/cronPlan.js rssCacheWrite).
  * @returns {Promise<string|null>} RSS XML
  */
-export async function fetchRssViaNasRelay(rssUrl, env) {
+export async function fetchRssViaNasRelay(rssUrl, env, { writeCache = false } = {}) {
   try {
     if (!env.RSS_CACHE || new URL(rssUrl).hostname !== 'news.google.com') return null;
     const base = await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY);
@@ -284,7 +285,7 @@ export async function fetchRssViaNasRelay(rssUrl, env) {
     }
     const xml = await res.text();
     if (!/<rss[\s>]/.test(xml.slice(0, 500))) return null;
-    await writeCacheEntry(env.RSS_CACHE, await rssCacheKey('rss', rssUrl), { xml, fetchedAt: Date.now() });
+    if (writeCache) await writeCacheEntry(env.RSS_CACHE, await rssCacheKey('rss', rssUrl), { xml, fetchedAt: Date.now() });
     return xml;
   } catch (err) {
     console.log('[rss] NAS 릴레이 예외:', String(err?.message || err));
@@ -292,7 +293,10 @@ export async function fetchRssViaNasRelay(rssUrl, env) {
   }
 }
 
-export async function fetchArticlesForFeed(feed, env, force = false) {
+/**
+ * @param {{writeCache?: boolean}} [opts] writeCache: 받아 온 원본을 KV에 장애 대비용으로 저장할지 (기본 안 함 — KV 하루 쓰기 1,000번 한도)
+ */
+export async function fetchArticlesForFeed(feed, env, force = false, { writeCache = false } = {}) {
   const feedMeta = { id: feed.id, title: feed.title, category: feed.category };
 
   if (!force) {
@@ -307,19 +311,19 @@ export async function fetchArticlesForFeed(feed, env, force = false) {
 
   // 0차: 구글 뉴스 주소는 NAS 릴레이(가정용 IP)로 먼저 받는다. 구글이 Worker(Cloudflare IP)의 RSS 요청과
   // rss2json까지 막는 일이 생겨서(2026-12-03, 새로 추가한 피드는 어느 경로로도 못 받음) 추가했다.
-  const viaNas = await fetchRssViaNasRelay(feed.rss_url, env);
+  const viaNas = await fetchRssViaNasRelay(feed.rss_url, env, { writeCache });
   if (viaNas) return parseRssItems(viaNas, feedMeta);
 
   try {
     // 신선한 캐시가 없다고 이미 확인했으니(또는 force) 항상 실시간으로 시도
-    const xml = await fetchRssWithCache(feed.rss_url, env.RSS_CACHE, true);
+    const xml = await fetchRssWithCache(feed.rss_url, env.RSS_CACHE, true, { writeCache });
     return parseRssItems(xml, feedMeta);
   } catch (directError) {
     if (!env.RSS2JSON_API_KEY) {
       return fallbackToStaleCache(env, feed, feedMeta);
     }
     try {
-      const items = await fetchViaRss2Json(feed.rss_url, env.RSS2JSON_API_KEY, env.RSS_CACHE, true);
+      const items = await fetchViaRss2Json(feed.rss_url, env.RSS2JSON_API_KEY, env.RSS_CACHE, true, { writeCache });
       return parseRss2JsonItems(items, feedMeta);
     } catch {
       return fallbackToStaleCache(env, feed, feedMeta);

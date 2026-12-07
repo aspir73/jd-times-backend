@@ -43,6 +43,13 @@ test('cron plan: exports and marker reset happen at the right runs only', () => 
     if (p.markerReset) runs.push(`reset ${t}`);
   }
   assert.deepEqual(runs, ['reset 00:00', 'daily 06:30', 'intraday 11:00', 'intraday 16:00']);
+  // RSS KV 캐시는 하루 4번만 쓴다 (KV 쓰기 한도)
+  const cacheRuns = [];
+  for (let min = 0; min < 24 * 60; min += 30) {
+    const t = `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+    if (planCronRun(kst(`${day} ${t}`)).rssCacheWrite) cacheRuns.push(t);
+  }
+  assert.deepEqual(cacheRuns, ['00:00', '06:00', '12:00', '18:00']);
   // 06:30 내보내기 회차는 수집도 한다
   assert.equal(planCronRun(kst(`${day} 06:30`)).work, 'collect');
 });

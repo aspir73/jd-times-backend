@@ -15,7 +15,7 @@ export class CeoReportError extends Error {
 }
 
 /** @returns {Promise<{reports: Array<{date:string, items:Array}>, spreadsheetUrl:string, fetchedAt:string}>} */
-export async function getCeoReport(env, { days = 7, force = false } = {}) {
+export async function getCeoReport(env, { days = 7, force = false, store = true } = {}) {
   if (!env.EXPORT_WEBHOOK_URL || !env.EXPORT_WEBHOOK_TOKEN) throw new CeoReportError('CEO_REPORT_NOT_CONFIGURED');
   const n = Math.max(1, Math.min(Number(days) || 7, 31));
 
@@ -47,7 +47,7 @@ export async function getCeoReport(env, { days = 7, force = false } = {}) {
   if (!Array.isArray(data.reports)) throw new CeoReportError('APPS_SCRIPT_OUTDATED');
 
   const result = { reports: data.reports, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
-  if (env.RSS_CACHE) {
+  if (store && env.RSS_CACHE) {
     try {
       await env.RSS_CACHE.put(cacheKey(n), JSON.stringify(result), { expirationTtl: CACHE_TTL_SECONDS });
     } catch {
