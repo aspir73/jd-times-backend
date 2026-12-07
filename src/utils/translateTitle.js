@@ -21,6 +21,27 @@ export function isForeignTitle(title) {
   return !HANGUL.test(t) && (LATIN.test(t) || HAN.test(t));
 }
 
+// 번역 모델이 회사·제품 이름을 엉뚱하게 옮겨서(鸿蒙 → '몬', 华为 → '하와이', 海尔 → '헤일') 번역 전에 영문 이름으로 바꿔 둔다.
+// 긴 이름부터 바꿔야 '开源鸿蒙'이 '开源' + 'HarmonyOS'로 쪼개지지 않는다.
+const ZH_GLOSSARY = [
+  ['开源鸿蒙', 'OpenHarmony'], ['鸿蒙智行', 'HIMA'], ['鸿蒙', 'HarmonyOS'], ['澎湃OS', 'HyperOS'], ['澎湃 OS', 'HyperOS'],
+  ['华为', 'Huawei'], ['小米', 'Xiaomi'], ['海尔', 'Haier'], ['海信', 'Hisense'], ['美的', 'Midea'], ['格力', 'Gree'],
+  ['小度', 'Xiaodu'], ['百度', 'Baidu'], ['阿里巴巴', 'Alibaba'], ['阿里云', 'Alibaba Cloud'], ['阿里', 'Alibaba'],
+  ['腾讯', 'Tencent'], ['字节跳动', 'ByteDance'], ['豆包', 'Doubao'], ['通义千问', 'Qwen'], ['通义', 'Qwen'],
+  ['深度求索', 'DeepSeek'], ['智谱', 'Zhipu'], ['月之暗面', 'Moonshot AI'], ['荣耀', 'Honor'], ['联想', 'Lenovo'],
+  ['石头科技', 'Roborock'], ['追觅', 'Dreame'], ['科沃斯', 'Ecovacs'], ['云鲸', 'Narwal'], ['萤石', 'EZVIZ'],
+  ['涂鸦智能', 'Tuya'], ['三星', 'Samsung'], ['苹果', 'Apple'], ['谷歌', 'Google'], ['亚马逊', 'Amazon'],
+  ['微软', 'Microsoft'], ['英伟达', 'Nvidia'], ['台积电', 'TSMC'], ['中芯国际', 'SMIC'], ['比亚迪', 'BYD'],
+  ['全屋智能', 'whole-home smart home'], ['智能家居', 'smart home'], ['大模型', 'large AI model'], ['智能体', 'AI agent'],
+];
+
+/** 중국어 제목의 고유명사를 영문으로 바꿔 둔다 (번역 품질용) */
+export function applyZhGlossary(text) {
+  let out = String(text || '');
+  for (const [zh, en] of ZH_GLOSSARY) out = out.split(zh).join(` ${en} `);
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
 function sourceLang(title) {
   if (KANA.test(title)) return 'ja';
   if (HAN.test(title)) return 'zh';
@@ -39,9 +60,11 @@ function stripSourceSuffix(title) {
 export async function translateTitleIfForeign(ai, title) {
   if (!ai || !isForeignTitle(title)) return title;
   try {
+    const lang = sourceLang(title);
+    const text = stripSourceSuffix(title);
     const result = await ai.run(MODEL, {
-      text: stripSourceSuffix(title),
-      source_lang: sourceLang(title),
+      text: lang === 'zh' ? applyZhGlossary(text) : text,
+      source_lang: lang,
       target_lang: 'ko',
     });
     const translated = String(result?.translated_text || '').trim();
@@ -54,7 +77,7 @@ export async function translateTitleIfForeign(ai, title) {
 
 // ───── 중국어 기사 제목을 화면·아카이브에 번역해서 보여 주기 ─────
 // 번역 결과는 KV 한 키(기사ID → 번역 제목)에 모아 둬서, 같은 기사를 다시 번역하지 않고 요청당 KV 읽기도 1번이다.
-const MAP_KEY = 'title_ko:v1';
+const MAP_KEY = 'title_ko:v2'; // v1은 고유명사 사전 적용 전 번역 (2026-12-07)
 const MAP_MAX = 1500;
 
 /**

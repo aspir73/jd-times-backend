@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyChineseTitleTranslations, isChineseTitle, isForeignTitle, translateTitleIfForeign } from '../src/utils/translateTitle.js';
+import { applyZhGlossary, applyChineseTitleTranslations, isChineseTitle, isForeignTitle, translateTitleIfForeign } from '../src/utils/translateTitle.js';
 
 test('foreign title detection', () => {
   assert.equal(isForeignTitle('Google brings Gemini to Nest speakers - The Verge'), true);
@@ -53,4 +53,10 @@ test('applyChineseTitleTranslations translates once and reuses the KV map', asyn
   await applyChineseTitleTranslations(env, b);
   assert.equal(b[0].title, '[외신] 화웨이, 스마트홈 신제품 발표');
   assert.equal(calls.length, 1); // 두 번째는 번역 호출 없음
+});
+
+test('Chinese glossary maps company/product names before translation', () => {
+  assert.equal(applyZhGlossary('开源鸿蒙智能硬件开发者日'), 'OpenHarmony 智能硬件开发者日');
+  assert.equal(applyZhGlossary('华为鸿蒙 7 系统'), 'Huawei HarmonyOS 7 系统');
+  assert.equal(applyZhGlossary('海尔净水器'), 'Haier 净水器');
 });
