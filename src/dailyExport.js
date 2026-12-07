@@ -31,27 +31,10 @@ export const BATCH_SIZE = 15;
 /** 한 번 실행에서 변환에 쓸 최대 시간 — 이 시간이 지나면 새 요청을 보내지 않는다 */
 const BACKFILL_DEADLINE_MS = 4 * 60 * 1000;
 
-/** 06:30 내보내기 대상인지: '*\/30 21-23 * * *' 중 21:30 UTC(=06:30 KST) 실행 */
-export function isDailyExportRun(event) {
-  if (event.cron !== '*/30 21-23 * * *') return false;
-  const t = new Date(event.scheduledTime);
-  return t.getUTCHours() === 21 && t.getUTCMinutes() === 30;
-}
-
-/** 낮 시간 추가 내보내기 시각(KST 시) — Today News 대시보드 예약 작업(12:00·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
+/** 낮 시간 추가 내보내기 시각(KST 시, 정각 회차 — src/cronPlan.js) — Today News 대시보드 예약 작업(12:00·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
 export const INTRADAY_EXPORT_HOURS_KST = new Set([11, 16]);
 /** 낮 내보내기에서 원문 링크 변환을 기다려 주는 시간 — 이보다 오래된 기사는 변환이 안 됐어도 보낸다 */
 export const INTRADAY_READY_AGE_MS = 3 * 3600 * 1000;
-
-/**
- * 낮 추가 내보내기 대상인지: 매시 정각 Cron('0 * * * *') 중 11:00·16:00 KST 실행.
- * 새 Cron을 만들지 않고(무료 플랜 5개 모두 사용 중) 기존 매시 Cron에 얹는다.
- */
-export function isIntradayExportRun(event) {
-  if (event.cron !== '0 * * * *') return false;
-  const kst = new Date(event.scheduledTime + 9 * 3600 * 1000);
-  return kst.getUTCMinutes() === 0 && INTRADAY_EXPORT_HOURS_KST.has(kst.getUTCHours());
-}
 
 /**
  * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장(요약도 함께). 오래된 것부터.

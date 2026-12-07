@@ -4,12 +4,12 @@ import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
-import { backfillOriginalLinks, isDailyExportRun, isIntradayExportRun, sendDailyExport } from './dailyExport.js';
+import { backfillOriginalLinks, sendDailyExport } from './dailyExport.js';
+import { CRON, planCronRun } from './cronPlan.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
-import { isHourlyCollectRun } from './collectSchedule.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
 
@@ -18,7 +18,6 @@ import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js
  * 시간대표(src/collectSchedule.js — 평일 낮은 매시, 그 밖은 3시간마다)에 든 시각에는 전체 수집, 나머지 시각에는 원문 링크 변환만 한다.
  * (무료 플랜은 계정당 Cron 5개 제한이라 변환 전용 Cron을 따로 둘 수 없어 하나로 합침)
  */
-const HOURLY_CRON = '0 * * * *';
 // 외부 요청 50개 한도 안. NAS 릴레이 일괄 변환이면 요청 1개에 15건(실제로는 실행 시간 4분 상한이 먼저 걸림), 예전 릴레이면 1건
 const DECODE_ONLY_BUDGET = 45;
 // 수집하지 않는 시각의 속보 검색 1개(NAS 릴레이 실패 시 직접 요청까지 최대 2개) + 속보 푸시 알림 몫
@@ -1029,31 +1028,36 @@ export default {
     }
   },
 
-  /** Cloudflare Cron Trigger 진입점 (wrangler.toml의 [triggers] crons 설정에 의해 호출됨) */
+  /**
+   * Cloudflare Cron Trigger 진입점 — Cron은 하나('*\/30 * * * *', src/cronPlan.js의 CRON)이고, 실행 시각(KST)을 보고 할 일을 정한다.
+   * (2026-12-07 예전 Cron 4개를 1개로 통합. 일정은 src/cronPlan.js 참고)
+   */
   async scheduled(event, env, ctx) {
-    // 11:00·16:00 KST(매시 정각 Cron)에는 그 시각의 원래 작업(수집 또는 링크 변환)이 끝난 뒤 시트 내보내기를 한 번 더 한다.
-    // Today News 대시보드 예약 작업(12:00·16:30 KST)이 지난 12시간 기사를 시트에서 읽기 때문 (06:30 내보내기만으로는 오전 기사가 없음).
-    // 이미 시트에 있는 기사ID는 Apps Script가 건너뛰므로 다음 날 06:30 내보내기와 겹쳐도 중복되지 않는다.
-    const intradayExport = isIntradayExportRun(event);
+    const plan = planCronRun(event.scheduledTime);
+    if (event.cron !== CRON) console.log(`[cron] 예상과 다른 Cron 문자열: ${event.cron} (wrangler.toml과 src/cronPlan.js의 CRON을 맞출 것)`);
+    console.log('[cron] 계획:', JSON.stringify(plan));
 
-    // 15:00 UTC = 00:00 KST — 스크랩 마감(그날 23:59)이 지난 직후 '보안'·'LG전자' 피드 기사의 스크랩/북마크 표시 상태 리셋
-    // (2026-12-07 사용자 요청으로 오전 10시 → 23:59. 새 Cron을 만들지 않고 매시 정각 Cron에 얹는다)
-    if (event.cron === HOURLY_CRON && new Date(event.scheduledTime).getUTCHours() === 15) {
+    // 00:00 KST — 스크랩 마감(그날 23:59)이 지난 직후 '보안'·'LG전자' 피드 기사의 스크랩/북마크 표시 상태 리셋
+    if (plan.markerReset) {
       ctx.waitUntil(
         resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES)
           .then((r) => console.log('[cron] 보안·LG전자 표시 리셋:', JSON.stringify(r)))
           .catch((err) => console.log('[cron] 표시 리셋 실패:', String(err?.message || err)))
       );
     }
-    // 모든 수집·변환 실행이 끝나면 긴급 속보를 확인한다 (새 Cron 없음). 수집하지 않는 매시 정각엔 속보 검색 1개를 따로 받아 함께 본다.
+    if (plan.work === 'none') return;
+
+    // 모든 수집·변환 실행이 끝나면 긴급 속보를 확인한다. 변환만 하는 정각엔 속보 검색 1개를 따로 받아 함께 본다.
     const thenBreaking = (work, { search = false } = {}) =>
       work
         .catch((err) => console.log('[cron] 작업 실패:', String(err?.message || err)))
         .then(() => runBreakingDetection(env, { search }))
         .then((r) => console.log('[cron] 긴급 속보:', JSON.stringify(r).slice(0, 300)))
         .catch((err) => console.log('[cron] 긴급 속보 확인 실패:', String(err?.message || err)));
+    // 11:00·16:00 KST — 그 시각의 원래 작업이 끝난 뒤 시트 내보내기를 한 번 더 한다
+    // (Today News 대시보드 예약 작업 12:00·16:30이 지난 12시간 기사를 시트에서 읽기 때문. 이미 있는 기사ID는 Apps Script가 건너뜀)
     const thenIntradayExport = (work) =>
-      intradayExport
+      plan.intradayExport
         ? work
             .catch((err) => console.log('[cron] 작업 실패:', String(err?.message || err))) // 수집이 실패해도 내보내기는 한다
             .then(() => sendDailyExport(env, { endMs: event.scheduledTime, readyOnly: true }))
@@ -1061,13 +1065,21 @@ export default {
             .catch((err) => console.log('[cron] 낮 시트 내보내기 실패:', String(err?.message || err)))
         : work;
 
-    if (event.cron === '0 1 * * *') {
-      // 01:00 UTC = 오전 10시 KST — Today News 확정 시점.
-      // 마감 직전 마지막 수집을 한 번 더 한다(막판에 나온 기사도 놓치지 않도록).
-      // ('보안'·'LG전자' 표시 상태 리셋은 2026-12-07부터 스크랩 마감과 같은 자정으로 옮김 — 아래 15:00 UTC)
-      ctx.waitUntil(thenBreaking(runScheduledArchive(env)));
-    } else if (isDailyExportRun(event)) {
-      // 21:30 UTC = 오전 6시30분 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다.
+    if (plan.work === 'decode') {
+      // 수집하지 않는 정각 — 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
+      // 낮 내보내기가 있는 시각엔 그 요청 1개 몫, 속보 확인 몫을 남겨 둔다
+      ctx.waitUntil(
+        thenBreaking(
+          thenIntradayExport(
+            backfillOriginalLinks(env, (plan.intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE)
+              .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
+              .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
+          ),
+          { search: true }
+        )
+      );
+    } else if (plan.dailyExport) {
+      // 06:30 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다 (07:00 대시보드 회차보다 먼저)
       ctx.waitUntil(
         thenBreaking(
           runScheduledArchive(env)
@@ -1076,33 +1088,9 @@ export default {
             .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
         )
       );
-    } else if (event.cron === HOURLY_CRON && !isHourlyCollectRun(event.scheduledTime)) {
-      // 시간대표(src/collectSchedule.js)에서 수집하지 않는 매시 정각 — 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
-      // 수집 Cron 안의 변환 몫(피드 수에 따라 20건 안팎)만으로는 하루 수집량(150건+)을 못 따라가서 추가.
-      // 낮 내보내기가 있는 시각엔 그 요청 1개 몫을 남겨 둔다 (실행당 외부 요청 50개 한도)
-      ctx.waitUntil(
-        thenBreaking(
-          thenIntradayExport(
-            backfillOriginalLinks(env, (intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE)
-              .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
-              .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
-          ),
-          { search: true }
-        )
-      );
     } else {
-      // '0 * * * *' 중 시간대표의 수집 시각(평일 낮 매시, 그 밖 3시간마다), '*/30 21-23 * * *'·'30 0 * * *'(오전 6시30분~10시 KST, 30분마다) 모두 수집만.
-      // 단, '*/30 21-23 * * *'의 21:00 UTC 발화는 건너뛴다 — 21도 3의 배수 시라 매시 정각(HOURLY_CRON) Cron이
-      // 같은 순간에 이미 전체 수집을 하므로(00:00 UTC를 이 범위에 안 넣은 것과 같은 이유), 중복 수집을 피한다.
-      const isRedundantHourlyOverlap =
-        event.cron === '*/30 21-23 * * *' &&
-        new Date(event.scheduledTime).getUTCHours() === 21 &&
-        new Date(event.scheduledTime).getUTCMinutes() === 0;
-      if (!isRedundantHourlyOverlap) {
-        // (2026-12-07) CEO 보고 자동 스크랩(importCeoPicks)은 중단 — "CEO 보고" 탭이 이제 Top 10 전략 인사이트
-        // (대시보드 Top 10과 같은 기사)라서, 북마크로 넣으면 Top 10 자동 스크랩 리셋에서 보호돼 스크랩이 쌓인다.
-        ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env))));
-      }
+      // 수집 (06:30~10:00 KST는 30분마다, 그 밖엔 시간대표의 수집 시각)
+      ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env))));
     }
   },
 };

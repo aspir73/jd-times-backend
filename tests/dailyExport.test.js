@@ -6,8 +6,6 @@ import {
   backfillOriginalLinks,
   formatKst,
   getDailyExportRows,
-  isDailyExportRun,
-  isIntradayExportRun,
   sendDailyExport,
 } from '../src/dailyExport.js';
 
@@ -51,13 +49,6 @@ const END = Date.parse('2026-11-27T22:00:00Z');
 
 /** backfill 결과에서 처리 건수만 */
 const pickCounts = (r) => ({ tried: r.tried, decoded: r.decoded });
-
-test('only the 21:30 UTC (06:30 KST) run of the morning cron exports', () => {
-  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:30:00Z') }), true);
-  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T21:00:00Z') }), false);
-  assert.equal(isDailyExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-11-27T22:00:00Z') }), false);
-  assert.equal(isDailyExportRun({ cron: '0 */3 * * *', scheduledTime: Date.parse('2026-11-27T21:30:00Z') }), false);
-});
 
 test('formatKst renders Korean time', () => {
   assert.equal(formatKst(Date.parse('2026-11-27T22:00:00Z')), '2026-11-28 07:00');
@@ -277,15 +268,6 @@ test('sendDailyExport skips when not configured and posts token + rows when conf
   } finally {
     globalThis.fetch = realFetch;
   }
-});
-
-test('intraday export runs only on the hourly cron at 11:00 and 16:00 KST', () => {
-  const at = (iso) => ({ cron: '0 * * * *', scheduledTime: Date.parse(iso) });
-  assert.equal(isIntradayExportRun(at('2026-12-07T02:00:00Z')), true); // 11:00 KST
-  assert.equal(isIntradayExportRun(at('2026-12-07T07:00:00Z')), true); // 16:00 KST
-  assert.equal(isIntradayExportRun(at('2026-12-07T03:00:00Z')), false); // 12:00 KST
-  assert.equal(isIntradayExportRun(at('2026-12-06T21:00:00Z')), false); // 06:00 KST
-  assert.equal(isIntradayExportRun({ cron: '*/30 21-23 * * *', scheduledTime: Date.parse('2026-12-07T02:00:00Z') }), false);
 });
 
 test('intraday (readyOnly) export holds back fresh articles still waiting for link decoding', async () => {
