@@ -140,6 +140,7 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 - Apps Script 수정분은 사용자가 직접 "새 버전으로 배포"해야 반영된다.
 
 ## 6. 변경 기록 (최근 것 위로)
+- 2026-12-08 (사용자 요청) Today News + Top 10 전략 인사이트 통합 1단계(백엔드 `80a4763`, 프론트 `f0c7fb9`): `getTodayDashboard`가 시트를 새로 읽을 때 "CEO 보고" 탭(getCeoReport days 3)도 함께 읽어 Top 10 항목에 `insight`{core, implication, verified}를 기사ID(+보고일)로 붙여 KV `today_dashboard:v4`에 저장(`attachInsights`). 앱: Top 10 카드 요약 아래 '전략 인사이트 보기' 버튼 → 핵심 내용 3줄 + 전략적 시사점 펼침(한 번에 하나). 사이드바 'Top 10 전략 인사이트' 메뉴 숨김(CeoReport 컴포넌트·/api/admin/ceo-report는 남겨 둠). 복사 문구는 그대로(제목+링크). 시트·예약 작업·Apps Script 변경 없음. 2단계(예약 작업의 2줄 요약 제거, 핵심 내용 앞 2줄 사용)는 사용자가 며칠 써 본 뒤 결정.
 - 2026-12-08 사용자가 Vercel 환경 변수 정리·Redeploy, Google OAuth 승인된 JavaScript 원본에 https://news.lifedeck.dev 추가 완료. 확인: news.lifedeck.dev 번들이 https://news-api.lifedeck.dev를 사용, news-api CORS preflight 200. 남은 확인: 새 주소에서 실제 구글 로그인·속보 알림 재구독(사용자).
 - 2026-12-08 자체 도메인 lifedeck.dev(Cloudflare 구매, 사용자가 news.lifedeck.dev를 Vercel에 연결해 둠). 서버: `wrangler.toml` routes에 `news-api.lifedeck.dev` custom_domain(백엔드 커밋 참고) — 배포 후 401 LOGIN_REQUIRED·인증서 정상, workers.dev도 유지. 프론트: `lib/api.js` 기본 서버 주소를 news-api로(`c704fdb`) — 그러나 Vercel 환경 변수 NEXT_PUBLIC_API_BASE_URL(옛 workers.dev)이 우선이라 번들은 아직 workers.dev. 남은 일(사용자): Vercel 환경 변수를 https://news-api.lifedeck.dev로 바꾸고 Redeploy, Google OAuth 승인된 JavaScript 원본에 https://news.lifedeck.dev 추가. 그 뒤 새 주소에서 로그인·홈 화면 앱 재설치·속보 알림 다시 켜기.
 - 2026-12-08 (사용자 요청) 어드민 화면에서 회원별 '피드 관리'(UserFeedsPanel)와 피드 카탈로그의 '사용자에게 배포' 버튼 숨김, 사용자 목록의 피드 수는 어드민만 표시(회원은 —) — 프론트 `5cb48b3`. 컴포넌트·API는 남겨 둠.
