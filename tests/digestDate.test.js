@@ -17,8 +17,8 @@ test('scraps after midnight KST go to the next day', () => {
   assert.equal(computeDigestDate('2026-11-12T15:00:00Z'), '2026-11-13'); // 금 00:00 KST
 });
 
-test('weekend digests carry over to Monday', () => {
-  assert.equal(computeDigestDate('2026-11-13T14:59:00Z'), '2026-11-13'); // 금 23:59 KST → 금
-  assert.equal(computeDigestDate('2026-11-14T03:00:00Z'), '2026-11-16'); // 토 12:00 KST → 월
-  assert.equal(computeDigestDate('2026-11-15T14:00:00Z'), '2026-11-16'); // 일 23:00 KST → 월
+test('weekends follow the same rule (no carry-over to Monday)', () => {
+  assert.equal(computeDigestDate('2026-11-13T14:59:00Z'), '2026-11-13'); // 금 23:59 KST
+  assert.equal(computeDigestDate('2026-11-14T03:00:00Z'), '2026-11-14'); // 토 12:00 KST
+  assert.equal(computeDigestDate('2026-11-15T14:00:00Z'), '2026-11-15'); // 일 23:00 KST
 });

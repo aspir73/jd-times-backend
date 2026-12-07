@@ -159,7 +159,7 @@ function parseEmbeddingsIfWithinBudget(priorityArticles) {
 
 const DEFAULT_WINDOW_HOURS = 24 * 2; // 기본 표시 기간: 2일 (Workers 무료 플랜 CPU 10ms 예산 안에서 안정적으로 처리 가능한 기사 수로 맞춤)
 
-/** '보안'/'LG전자' 피드(사용자가 정한 피드 이름 기준) — 임베딩 클러스터링 대상 & 매일 10시 스크랩/북마크 리셋 대상 */
+/** '보안'/'LG전자' 피드(사용자가 정한 피드 이름 기준) — 임베딩 클러스터링 대상 & 매일 자정(23:59 마감 후) 스크랩/북마크 리셋 대상 */
 const PRIORITY_FEED_TITLES = ['보안', 'LG전자'];
 
 /** 일반 사용자가 스스로 구독할 수 있는 피드 수 상한 (사용자가 늘어도 Cron 수집량이 폭증하지 않게). 어드민 API는 제한 없음 */
@@ -736,10 +736,10 @@ async function routeAdmin(request, env, admin, pathname) {
     const url = new URL(request.url);
     try {
       const data = await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true' });
-      // 새 회차가 나왔으면 그 Top 10을 이 어드민의 내 스크랩으로 바꾼다 (직전 회차 자동분은 리셋). 실패해도 대시보드는 보여 준다.
+      // 아직 넣지 않은 오늘 회차의 Top 10을 이 어드민의 내 스크랩 맨 위에 쌓는다 (그날 첫 회차부터 새로 시작). 실패해도 대시보드는 보여 준다.
       let autoPick;
       try {
-        autoPick = await syncTodayTopPicks(env, admin.id, data.run);
+        autoPick = await syncTodayTopPicks(env, admin.id, data.runs);
       } catch (err) {
         autoPick = { error: String(err?.message || err) };
       }
@@ -976,6 +976,16 @@ export default {
     // Today News 대시보드 예약 작업(12:00·16:30 KST)이 지난 12시간 기사를 시트에서 읽기 때문 (06:30 내보내기만으로는 오전 기사가 없음).
     // 이미 시트에 있는 기사ID는 Apps Script가 건너뛰므로 다음 날 06:30 내보내기와 겹쳐도 중복되지 않는다.
     const intradayExport = isIntradayExportRun(event);
+
+    // 15:00 UTC = 00:00 KST — 스크랩 마감(그날 23:59)이 지난 직후 '보안'·'LG전자' 피드 기사의 스크랩/북마크 표시 상태 리셋
+    // (2026-12-07 사용자 요청으로 오전 10시 → 23:59. 새 Cron을 만들지 않고 매시 정각 Cron에 얹는다)
+    if (event.cron === HOURLY_CRON && new Date(event.scheduledTime).getUTCHours() === 15) {
+      ctx.waitUntil(
+        resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES)
+          .then((r) => console.log('[cron] 보안·LG전자 표시 리셋:', JSON.stringify(r)))
+          .catch((err) => console.log('[cron] 표시 리셋 실패:', String(err?.message || err)))
+      );
+    }
     const thenIntradayExport = (work) =>
       intradayExport
         ? work
@@ -987,10 +997,9 @@ export default {
 
     if (event.cron === '0 1 * * *') {
       // 01:00 UTC = 오전 10시 KST — Today News 확정 시점.
-      // 마감 직전 마지막 수집을 한 번 더 한 뒤(막판에 나온 기사도 놓치지 않도록), 지정 피드의 표시 상태 리셋.
-      ctx.waitUntil(
-        runScheduledArchive(env).then(() => resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES))
-      );
+      // 마감 직전 마지막 수집을 한 번 더 한다(막판에 나온 기사도 놓치지 않도록).
+      // ('보안'·'LG전자' 표시 상태 리셋은 2026-12-07부터 스크랩 마감과 같은 자정으로 옮김 — 아래 15:00 UTC)
+      ctx.waitUntil(runScheduledArchive(env));
     } else if (isDailyExportRun(event)) {
       // 21:30 UTC = 오전 6시30분 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다.
       ctx.waitUntil(
