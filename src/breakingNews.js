@@ -36,9 +36,12 @@ const INCIDENT_TERMS = [
   'hack', 'breach', 'outage', 'ransomware', 'cyberattack', 'leak', '黑客', '泄露', '宕机', '故障',
 ];
 const MAJOR_TERMS = [
-  '인수', '합병', 'm&a', '압수수색', '구속', '사임', '별세', '리콜', '제재', '수출통제', '수출 통제', '관세', '소송', '파업',
+  '인수', '합병', 'm&a', '압수수색', '사임', '별세', '리콜', '제재', '수출통제', '수출 통제', '관세', '소송', '파업',
   'acquire', 'acquisition', 'recall', 'sanction', 'lawsuit', 'strike', 'ban', '收购', '制裁', '召回',
 ];
+// 이미 알려진 사건의 수사·재판 후속 기사 — [속보] 표시가 없으면 긴급 속보로 보지 않는다
+// (2026-12-07 사용자 요청: '삼성 자회사 기술유출 가담 혐의 변호사 사임' 기사가 '유출'+'사임'+6개 매체로 속보에 뜸)
+const LEGAL_FOLLOWUP_RE = /재판|기소|선고|항소|상고|공판|징역|집행유예|벌금|판결|송치|영장|혐의|피고|변호사|검찰|법원|구속|indicted|sentenced|trial|verdict|court|判决|起诉/i;
 const EXCLUDE_RE = /주가|특징주|목표주가|증시|코스피|코스닥|상한가|하한가|시황|급등|급락|장중|etf|환율|stock|shares|股价|涨停|跌停/i;
 const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티']);
 
@@ -86,6 +89,7 @@ export function classify(title) {
   const text = lower(title);
   if (EXCLUDE_RE.test(text)) return null;
   const marker = MARKER_RE.test(title);
+  if (!marker && LEGAL_FOLLOWUP_RE.test(text)) return null;
   const strong = hasTerm(text, STRONG_TERMS);
   const topic = strong || hasTerm(text, TOPIC_TERMS);
   const incident = hasTerm(text, INCIDENT_TERMS);

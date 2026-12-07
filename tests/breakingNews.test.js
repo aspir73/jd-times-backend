@@ -98,3 +98,12 @@ test('detectBreaking: notifies a new event once, then only updates the card', as
   // 7시간 뒤엔 카드가 내려간다
   assert.equal(await getBreaking(env, { now: Date.now() + 7 * 3600 * 1000 }), null);
 });
+
+test('breaking: legal follow-up stories are not breaking unless marked [속보]', async () => {
+  const { classify } = await import('../src/breakingNews.js');
+  assert.equal(classify("대륙아주, '삼성 자회사 기술유출 가담' 혐의 대표변호사 사임서 수리"), null);
+  assert.equal(classify('반도체 기술유출 가담 혐의…대형 로펌 대표변호사 구속'), null);
+  assert.ok(classify('[속보] 삼성전자 기술유출 일당 구속 기소'));
+  assert.ok(classify('LG CNS 해킹 정황…클라우드PC 접속 중단'));
+  assert.ok(classify('오픈AI CEO 전격 사임'));
+});
