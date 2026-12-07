@@ -69,7 +69,8 @@ export async function translateTitleIfForeign(ai, title) {
     });
     const translated = String(result?.translated_text || '').trim();
     if (!translated || !HANGUL.test(translated)) return title;
-    return `[외신] ${translated}`;
+    // 중국어 기사는 '[중국]', 나머지 외신은 '[외신]' (2026-12-07 사용자 요청)
+    return `${lang === 'zh' ? '[중국]' : '[외신]'} ${translated}`;
   } catch {
     return title;
   }
@@ -77,11 +78,11 @@ export async function translateTitleIfForeign(ai, title) {
 
 // ───── 중국어 기사 제목을 화면·아카이브에 번역해서 보여 주기 ─────
 // 번역 결과는 KV 한 키(기사ID → 번역 제목)에 모아 둬서, 같은 기사를 다시 번역하지 않고 요청당 KV 읽기도 1번이다.
-const MAP_KEY = 'title_ko:v2'; // v1은 고유명사 사전 적용 전 번역 (2026-12-07)
+const MAP_KEY = 'title_ko:v3'; // v1은 고유명사 사전 적용 전, v2는 '[외신]' 태그 번역 (2026-12-07)
 const MAP_MAX = 1500;
 
 /**
- * articles 안의 중국어 제목을 번역 제목('[외신] …')으로 바꾼다 (제자리 수정, 원제는 originalTitle).
+ * articles 안의 중국어 제목을 번역 제목('[중국] …')으로 바꾼다 (제자리 수정, 원제는 originalTitle).
  * 아직 번역 안 된 제목은 최대 maxNew건만 새로 번역한다 (나머지는 다음 요청·수집 때).
  */
 export async function applyChineseTitleTranslations(env, articles, { maxNew = 8 } = {}) {

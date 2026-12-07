@@ -44,14 +44,14 @@ test('applyChineseTitleTranslations translates once and reuses the KV map', asyn
   };
   const a = [{ articleId: 'x', title: '华为发布智能家居新品' }, { articleId: 'k', title: '삼성 TV' }];
   await applyChineseTitleTranslations(env, a);
-  assert.equal(a[0].title, '[외신] 화웨이, 스마트홈 신제품 발표');
+  assert.equal(a[0].title, '[중국] 화웨이, 스마트홈 신제품 발표');
   assert.equal(a[0].originalTitle, '华为发布智能家居新品');
   assert.equal(a[1].title, '삼성 TV');
   assert.equal(calls[0].source_lang, 'zh');
 
   const b = [{ articleId: 'x', title: '华为发布智能家居新品' }];
   await applyChineseTitleTranslations(env, b);
-  assert.equal(b[0].title, '[외신] 화웨이, 스마트홈 신제품 발표');
+  assert.equal(b[0].title, '[중국] 화웨이, 스마트홈 신제품 발표');
   assert.equal(calls.length, 1); // 두 번째는 번역 호출 없음
 });
 
