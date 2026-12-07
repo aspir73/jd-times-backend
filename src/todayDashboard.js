@@ -4,17 +4,54 @@
  * 주요 뉴스(분류별 5건 이내). 앱은 가장 최근 회차를 기본으로 보여 주고, 회차 탭으로 같은 날 다른 회차를 고른다.
  * Apps Script 호출이 1~3초 걸려서 KV에 5분 캐시한다 (?force=true면 새로 읽음).
  */
-import { CeoReportError } from './ceoReport.js';
+import { CeoReportError, getCeoReport } from './ceoReport.js';
 
 // 시트를 읽은 결과는 KV에 오래 두고(2일), 5분이 지난 저장본은 일단 그대로 돌려준 뒤 뒤에서 새로 읽는다(stale-while-revalidate).
 // 대시보드는 하루 3번만 바뀌는데 Apps Script 호출이 1~3초(쉬었다 부르면 더) 걸려 앱 진입이 느렸다 (2026-12-07 사용자 요청).
 const FRESH_MS = 5 * 60 * 1000;
 const STORE_TTL_SECONDS = 2 * 24 * 60 * 60;
-const CACHE_KEY = 'today_dashboard:v3';
+const CACHE_KEY = 'today_dashboard:v4'; // v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08)
 // 앱 회차 탭(07:00·12:00·16:30)용으로 최근 회차를 몇 개 함께 받는다 (오늘 3회 + 어제 몇 회)
 const RECENT_RUNS = 6;
 
+/**
+ * Top 10 항목마다 "CEO 보고" 탭의 인사이트(핵심 내용·전략적 시사점)를 붙인다 — 같은 예약 작업이 같은 Top 10으로 쓰므로
+ * 기사ID(+보고일)로 맞춘다 (2026-12-08 사용자 요청: Today News와 Top 10 전략 인사이트 화면 통합).
+ */
+export function attachInsights(runs, reports) {
+  const byDateId = new Map();
+  const byId = new Map();
+  for (const rep of reports || []) {
+    for (const it of rep.items || []) {
+      if (!it.articleId) continue;
+      const insight = {
+        core: String(it.summary || '').trim(),
+        implication: String(it.reason || '').replace(/^전략적 시사점\s*[:：]\s*/, '').trim(),
+        verified: Boolean(it.verified),
+      };
+      if (!insight.core && !insight.implication) continue;
+      byDateId.set(`${rep.date}|${it.articleId}`, insight);
+      if (!byId.has(it.articleId)) byId.set(it.articleId, insight);
+    }
+  }
+  return (runs || []).map((run) => {
+    const date = String(run.generatedAt || '').slice(0, 10);
+    return {
+      ...run,
+      top: (run.top || []).map((item) => {
+        const insight = item.articleId && (byDateId.get(`${date}|${item.articleId}`) || byId.get(item.articleId));
+        return insight ? { ...item, insight } : item;
+      }),
+    };
+  });
+}
+
 async function fetchFromSheet(env) {
+  // 인사이트도 같이 읽는다(실패해도 대시보드는 보여 줌)
+  const ceoPromise = getCeoReport(env, { days: 3, force: true }).catch((err) => {
+    console.log('[today-dashboard] 인사이트 읽기 실패:', String(err?.message || err));
+    return null;
+  });
   const res = await fetch(env.EXPORT_WEBHOOK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -33,7 +70,9 @@ async function fetchFromSheet(env) {
   // 예전 버전 스크립트는 이 action을 몰라서 내보내기(appended)로 처리한다 → 사용자가 Apps Script를 새 버전으로 배포해야 함
   if (!Array.isArray(data.runs)) throw new CeoReportError('APPS_SCRIPT_OUTDATED');
 
-  const result = { run: data.runs[0] || null, runs: data.runs, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
+  const ceo = await ceoPromise;
+  const runs = attachInsights(data.runs, ceo?.reports);
+  const result = { run: runs[0] || null, runs, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
   if (env.RSS_CACHE) {
     try {
       await env.RSS_CACHE.put(CACHE_KEY, JSON.stringify({ ...result, storedAt: Date.now() }), { expirationTtl: STORE_TTL_SECONDS });

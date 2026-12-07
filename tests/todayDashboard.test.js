@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getTodayDashboard } from '../src/todayDashboard.js';
+import { getTodayDashboard, attachInsights } from '../src/todayDashboard.js';
 
 function fakeKv() {
   const store = new Map();
@@ -15,8 +15,10 @@ test('today dashboard: reads the latest run via Apps Script and caches it', asyn
   let posted;
   const run = { generatedAt: '2026-12-07 07:30', summary: ['한 줄'], top: [{ title: 'A' }], sections: [] };
   globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.action === 'ceoReport') return Response.json({ ok: true, reports: [] });
     calls++;
-    posted = JSON.parse(init.body);
+    posted = body;
     return Response.json({ ok: true, runs: [run], spreadsheetUrl: 'https://docs.google.com/x' });
   };
   try {
@@ -54,7 +56,8 @@ test('today dashboard: empty sheet → run null; old Apps Script → APPS_SCRIPT
 test('today dashboard: stale copy is returned at once and refreshed in the background', async () => {
   const realFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (url, init) => {
+    if (JSON.parse(init.body).action === 'ceoReport') return Response.json({ ok: true, reports: [] });
     calls++;
     return Response.json({ ok: true, runs: [{ generatedAt: `run-${calls}` }] });
   };
@@ -81,4 +84,21 @@ test('today dashboard: stale copy is returned at once and refreshed in the backg
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test('today dashboard: Top 10 items get the CEO 보고 insight by article id and date', async () => {
+  const runs = [
+    { generatedAt: '2026-12-07 16:38', top: [{ articleId: 'a1', title: 'A' }, { articleId: 'a2', title: 'B' }, { title: 'no id' }] },
+    { generatedAt: '2026-12-06 16:30', top: [{ articleId: 'a1', title: 'A old' }] },
+  ];
+  const reports = [
+    { date: '2026-12-07', items: [{ articleId: 'a1', summary: '줄1\n줄2\n줄3', reason: '전략적 시사점: 삼성은 이렇다.', verified: true }] },
+    { date: '2026-12-06', items: [{ articleId: 'a1', summary: '어제', reason: '전략적 시사점: 어제 시사점', verified: false }] },
+  ];
+  const out = attachInsights(runs, reports);
+  assert.deepEqual(out[0].top[0].insight, { core: '줄1\n줄2\n줄3', implication: '삼성은 이렇다.', verified: true });
+  assert.equal(out[0].top[1].insight, undefined);
+  assert.equal(out[0].top[2].insight, undefined);
+  assert.equal(out[1].top[0].insight.core, '어제');
+  assert.deepEqual(attachInsights(runs, null)[0].top[0], { articleId: 'a1', title: 'A' });
 });
