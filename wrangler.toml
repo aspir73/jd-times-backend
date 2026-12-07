@@ -74,3 +74,5 @@ binding = "AI"
 # 설정: wrangler secret put EXPORT_WEBHOOK_URL / wrangler secret put EXPORT_WEBHOOK_TOKEN
 [vars]
 GOOGLE_CLIENT_ID = "1022918442836-bkndh5gbt4kcoedrfodgvlp41hlh8foe.apps.googleusercontent.com"
+# 웹 푸시(긴급 속보 알림) VAPID 공개키 — 공개해도 되는 값. 비밀키는 `wrangler secret put VAPID_PRIVATE_KEY`로만 둔다 (src/webPush.js)
+VAPID_PUBLIC_KEY = "BJtEwzBGFPmkQqG73sE3b0TVrgPm3uRZkyyiZ7wIzQpsaHkZWqXGMWHhS5zUBUFCOnG0-v4rh4sxMnEWUTxpHuE"

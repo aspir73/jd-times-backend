@@ -1,0 +1,259 @@
+/**
+ * 긴급 속보 감지 (2026-12-07 사용자 요청: 꼭 볼 기사 맨 위 긴급 속보 1건 + 폰 푸시 알림).
+ *
+ * - 매시 정각 Cron(새 Cron 없음)과 아침 30분 수집 Cron이 끝날 때마다 최근 수집 기사에서 1건을 고른다.
+ *   수집하지 않는 시각에는 속보 검색 1개만 따로 받아 함께 본다(외부 요청 1개).
+ * - 범위는 업무 관련만: 삼성·LG, 스마트홈·홈AI, 클라우드·데이터센터, 빅테크·중국 AI, 대형 해킹·유출·장애.
+ * - 조건: 제목에 [속보]/[긴급]/Breaking 표시가 있거나, 짧은 시간에 여러 매체(3곳+)가 같은 사건(해킹·장애·인수 등)을 보도.
+ *   주가·시황 기사는 뺀다.
+ * - 결과는 KV(breaking:v1)에 두고 앱(대시보드 맨 위 카드)이 읽는다. 새 사건이면 푸시 알림을 보낸다
+ *   (같은 사건이 계속 보도되면 카드만 갱신하고 알림은 다시 보내지 않음).
+ */
+import { hashArticleId } from './utils/hash.js';
+
+export const BREAKING_KEY = 'breaking:v1';
+const KEEP_SECONDS = 3 * 24 * 3600;
+const SHOW_MS = 6 * 3600 * 1000; // 마지막으로 조건을 만족한 뒤 6시간 동안 카드 표시
+const SCAN_HOURS = 6; // 같은 사건 묶기(매체 수 세기)에 보는 범위
+const FRESH_HOURS = 3; // 후보 기사는 최근 3시간 안에 처음 수집된 것
+const NOTIFIED_KEEP = 40;
+
+const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|\bbreaking(?:\s+news)?\b|突发|快讯/i;
+
+// 업무 관련 키워드 — STRONG은 우리 회사·직접 경쟁사
+const STRONG_TERMS = ['삼성', 'samsung', '갤럭시', 'galaxy', 'lg', '스마트싱스', 'smartthings'];
+const TOPIC_TERMS = [
+  '스마트홈', 'smart home', '홈ai', '홈 ai', '가전', '클라우드', 'cloud', '데이터센터', 'data center', 'datacenter', 'idc',
+  '구글', 'google', '애플', 'apple', '아마존', 'amazon', 'aws', '마이크로소프트', 'microsoft', '애저', 'azure',
+  '엔비디아', 'nvidia', '오픈ai', 'openai', '메타', '딥시크', 'deepseek', '화웨이', 'huawei', '샤오미', 'xiaomi',
+  '알리바바', 'alibaba', '텐센트', 'tencent', '바이두', 'baidu', 'tsmc', '하이닉스', '반도체', 'ai', '인공지능',
+  '华为', '小米', '阿里', '腾讯', '百度', '智能家居', '数据中心', '云',
+];
+// 대형 사고(보안·장애) — 회사 이름이 없어도 여러 매체가 동시에 보도하면 업무 관련으로 본다
+const INCIDENT_TERMS = [
+  '해킹', '해커', '침해', '유출', '랜섬웨어', '사이버공격', '사이버 공격', '디도스', 'ddos', '장애', '먹통', '마비',
+  '접속 중단', '서비스 중단', '생산 중단', '가동 중단', '화재', '정전', '폭발',
+  'hack', 'breach', 'outage', 'ransomware', 'cyberattack', 'leak', '黑客', '泄露', '宕机', '故障',
+];
+const MAJOR_TERMS = [
+  '인수', '합병', 'm&a', '압수수색', '구속', '사임', '별세', '리콜', '제재', '수출통제', '수출 통제', '관세', '소송', '파업',
+  'acquire', 'acquisition', 'recall', 'sanction', 'lawsuit', 'strike', 'ban', '收购', '制裁', '召回',
+];
+const EXCLUDE_RE = /주가|특징주|목표주가|증시|코스피|코스닥|상한가|하한가|시황|급등|급락|장중|etf|환율|stock|shares|股价|涨停|跌停/i;
+const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티']);
+
+const lower = (s) => String(s || '').toLowerCase();
+const hasTerm = (text, terms) => terms.some((t) => (/^[a-z&]+$/.test(t) ? new RegExp(`(^|[^a-z])${t.replace('&', '\\&')}([^a-z]|$)`).test(text) : text.includes(t)));
+
+const PARTICLE_RE = /(으로|에서|에게|까지|부터|이|가|은|는|을|를|의|에|도|로|와|과)$/;
+const STOP_TOKENS = new Set(['속보', '긴급', '단독', '종합', '1보', '2보', '외신', 'the', 'and', 'for', 'with', 'from', 'breaking', 'news']);
+// 흔한 회사·분야 이름과 사건 종류 낱말 — 이것만 겹치면 같은 사건으로 보지 않는다 ('AI 보안' 기사끼리 묶이는 것 방지)
+const GENERIC_TOKENS = new Set([
+  '삼성', '삼성전자', 'samsung', 'lg', 'lg전자', 'ai', '클라우드', 'cloud', '데이터센터', '구글', 'google', '애플', 'apple',
+  '중국', '정부', '국내', '글로벌', '세계', '기업', '업계', '시장', '서비스', '플랫폼', '보안', '해킹', '유출', '침해', '장애',
+  '공격', '사고', '피해', '정보', '개인정보', '확인', '발생', '의심', '위협', '강화', '비상', '중단', '대응', '취약점',
+  '랜섬웨어', '디도스', '사이버', '미확인', '조사', '당국', '주의보', 'hack', 'breach', 'security', 'outage',
+  '정황', '접속', '사실', '여부', '관련', '일부', '전망', '예정', '추진', '발표', '공개', '출시', '계획', '논란', '우려',
+  '가능성', '현황', '파악', '일시', '복구', '차단', '인수', '합병', '제재', '미국', '한국', '국가',
+]);
+
+/** 제목 → 핵심 낱말 집합 (조사 떼고 2글자 이상) */
+export function titleTokens(title) {
+  const out = new Set();
+  for (const raw of lower(title).replace(/[[【(<][^\]】)>]{1,6}[\]】)>]/g, ' ').match(/[0-9a-z가-힣一-鿿]+/g) || []) {
+    let t = raw;
+    if (/[가-힣]$/.test(t) && t.length > 2) t = t.replace(PARTICLE_RE, '');
+    if (t.length < 2 || STOP_TOKENS.has(t)) continue;
+    out.add(t);
+  }
+  return out;
+}
+
+/** 같은 사건인지: 핵심 낱말 2개 이상 겹치고 그중 하나는 흔한 이름·사건 낱말이 아닐 것 (또는 4개 이상 겹침) */
+export function sameEvent(a, b) {
+  let shared = 0;
+  let specific = false;
+  for (const t of a) {
+    if (!b.has(t)) continue;
+    shared += 1;
+    if (!GENERIC_TOKENS.has(t)) specific = true;
+  }
+  return (shared >= 2 && specific) || shared >= 4;
+}
+
+/** 기사 한 건이 속보 후보인지와 점수 */
+export function classify(title) {
+  const text = lower(title);
+  if (EXCLUDE_RE.test(text)) return null;
+  const marker = MARKER_RE.test(title);
+  const strong = hasTerm(text, STRONG_TERMS);
+  const topic = strong || hasTerm(text, TOPIC_TERMS);
+  const incident = hasTerm(text, INCIDENT_TERMS);
+  const major = hasTerm(text, MAJOR_TERMS);
+  if (!topic && !incident) return null;
+  if (!marker && !incident && !major) return null;
+  return { marker, strong, topic, incident, major };
+}
+
+function isEventTitle(title) {
+  const text = lower(title);
+  return MARKER_RE.test(title) || hasTerm(text, INCIDENT_TERMS) || hasTerm(text, MAJOR_TERMS);
+}
+
+/**
+ * 기사 목록에서 지금 보여 줄 속보 1건을 고른다 (순수 함수 — 테스트용).
+ * @param {{articleId, title, link, source, category, firstSeenMs}[]} articles
+ */
+export function pickBreaking(articles, { now = Date.now() } = {}) {
+  const fresh = now - FRESH_HOURS * 3600 * 1000;
+  const pool = articles
+    .filter((a) => a?.title && a?.link && !EXCLUDED_CATEGORIES.has(a.category))
+    .map((a) => ({ ...a, tokens: titleTokens(a.title) }));
+
+  let best = null;
+  for (const a of pool) {
+    if ((a.firstSeenMs || 0) < fresh) continue;
+    const c = classify(a.title);
+    if (!c) continue;
+    // 같은 사건 묶음 — 묶음 안 기사도 사건 기사(해킹·장애·인수 등 또는 속보 표시)여야 센다
+    const cluster = pool.filter((b) => b === a || (sameEvent(a.tokens, b.tokens) && isEventTitle(b.title)));
+    const outlets = new Set(cluster.map((b) => lower(b.source).trim() || b.link)).size;
+    const anyMarker = c.marker || cluster.some((b) => MARKER_RE.test(b.title));
+    // 업무 관련 + ([속보]/[긴급] 표시 or 사고를 3곳+·인수/제재 등을 4곳+가 보도), 또는 회사 이름 없어도 대형 사고를 4곳+가 보도
+    const qualifies =
+      (c.topic && (anyMarker || (c.incident && outlets >= 3) || (c.major && outlets >= 4))) || (c.incident && outlets >= 4);
+    if (!qualifies) continue;
+    const score =
+      (anyMarker ? 4 : 0) + Math.min(outlets, 5) + (c.strong ? 3 : 0) + (c.incident ? 2 : 0) + (c.major ? 1 : 0) + (c.marker ? 1 : 0) +
+      // 같은 점수면 더 최근 기사
+      (a.firstSeenMs - fresh) / (FRESH_HOURS * 3600 * 1000);
+    if (!best || score > best.score) best = { article: a, cluster, outlets, score };
+  }
+  if (!best) return null;
+
+  const { article, cluster, outlets, score } = best;
+  const related = cluster
+    .filter((b) => b !== article)
+    .sort((x, y) => (y.firstSeenMs || 0) - (x.firstSeenMs || 0))
+    .filter((b, i, arr) => arr.findIndex((o) => lower(o.source) === lower(b.source)) === i)
+    .slice(0, 4)
+    .map((b) => ({ title: b.title, link: b.link, source: b.source || '' }));
+  return {
+    articleId: article.articleId,
+    title: article.title,
+    link: article.link,
+    source: article.source || '',
+    category: article.category || '',
+    publishedAt: article.pubDate || '',
+    outlets,
+    score: Math.round(score * 10) / 10,
+    related,
+    tokens: [...article.tokens],
+  };
+}
+
+function kstLabel(ms) {
+  const d = new Date(ms + 9 * 3600 * 1000);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+/** 앱에 보여 줄 현재 속보 (없거나 지났으면 null) */
+export async function getBreaking(env, { now = Date.now() } = {}) {
+  const state = env.RSS_CACHE ? await env.RSS_CACHE.get(BREAKING_KEY, 'json') : null;
+  const cur = state?.current;
+  if (!cur || now - (cur.lastSeenAt || cur.detectedAt) > SHOW_MS) return null;
+  const { tokens, ...rest } = cur;
+  return rest;
+}
+
+/** D1에서 최근 수집 기사 읽기 */
+async function loadRecentArticles(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT article_id, title, COALESCE(original_link, link) AS link, source, category, pub_date, first_seen_at
+         FROM archived_articles
+        WHERE first_seen_at >= datetime('now', ?)
+        ORDER BY first_seen_at DESC
+        LIMIT 600`
+    )
+    .bind(`-${SCAN_HOURS} hours`)
+    .all();
+  return (results || []).map((r) => ({
+    articleId: r.article_id,
+    title: r.title,
+    link: r.link,
+    source: r.source,
+    category: r.category,
+    pubDate: r.pub_date,
+    firstSeenMs: Date.parse(String(r.first_seen_at).replace(' ', 'T') + 'Z') || 0,
+  }));
+}
+
+/**
+ * 감지 → KV 저장 → 새 사건이면 알림.
+ * @param {object} opts.extraArticles - 수집하지 않는 시각에 따로 받은 속보 검색 결과
+ * @param {(payload) => Promise<object>} opts.notify - 푸시 알림 보내기 (webPush.js의 sendPushToAll)
+ */
+export async function detectBreaking(env, { now = Date.now(), extraArticles = [], notify } = {}) {
+  if (!env.DB || !env.RSS_CACHE) return { skipped: 'NOT_CONFIGURED' };
+  const articles = [...(await loadRecentArticles(env.DB)), ...extraArticles];
+  const found = pickBreaking(articles, { now });
+  const state = (await env.RSS_CACHE.get(BREAKING_KEY, 'json')) || { current: null, notified: [] };
+  state.notified = Array.isArray(state.notified) ? state.notified : [];
+  if (!found) return { found: false, scanned: articles.length };
+
+  const tokens = new Set(found.tokens);
+  const cur = state.current;
+  const sameAsCurrent =
+    cur && now - (cur.lastSeenAt || cur.detectedAt) <= SHOW_MS && (cur.articleId === found.articleId || sameEvent(tokens, new Set(cur.tokens || [])));
+  const alreadyNotified = state.notified.some((n) => n.articleId === found.articleId || sameEvent(tokens, new Set(n.tokens || [])));
+
+  if (sameAsCurrent) {
+    // 같은 사건이 계속 보도됨 → 카드만 갱신 (매체 수가 늘었으면 그 기사로), 알림은 다시 안 보냄
+    state.current = { ...cur, ...(found.outlets >= (cur.outlets || 0) ? found : {}), detectedAt: cur.detectedAt, lastSeenAt: now };
+    await env.RSS_CACHE.put(BREAKING_KEY, JSON.stringify(state), { expirationTtl: KEEP_SECONDS });
+    return { found: true, updated: true, title: state.current.title, outlets: state.current.outlets };
+  }
+  if (alreadyNotified) return { found: true, skipped: 'ALREADY_NOTIFIED', title: found.title };
+
+  state.current = { ...found, detectedAt: now, lastSeenAt: now, detectedLabel: kstLabel(now) };
+  state.notified = [{ articleId: found.articleId, tokens: found.tokens, at: now }, ...state.notified].slice(0, NOTIFIED_KEEP);
+  await env.RSS_CACHE.put(BREAKING_KEY, JSON.stringify(state), { expirationTtl: KEEP_SECONDS });
+
+  let pushed = null;
+  if (notify) {
+    try {
+      pushed = await notify({
+        title: '🚨 JD Times 긴급 속보',
+        body: `${found.title}${found.source ? ` — ${found.source}` : ''}${found.outlets > 1 ? ` (${found.outlets}개 매체)` : ''}`,
+        url: '/?breaking=1',
+        tag: `breaking-${found.articleId}`,
+      });
+    } catch (err) {
+      pushed = { error: String(err?.message || err) };
+    }
+  }
+  return { found: true, isNew: true, title: found.title, outlets: found.outlets, score: found.score, pushed };
+}
+
+/** 수집하지 않는 시각용 속보 검색어 (구글 뉴스, 최근 1시간) */
+export const BREAKING_SEARCH_QUERY =
+  'when:1h (속보 OR 긴급) (삼성 OR LG OR 해킹 OR 유출 OR 랜섬웨어 OR 장애 OR 먹통 OR 클라우드 OR 데이터센터 OR 스마트홈 OR 구글 OR 애플 OR 엔비디아 OR 오픈AI OR 딥시크 OR 화웨이 OR 샤오미)';
+
+/** parseRssItems 결과 → detectBreaking의 extraArticles 형식 */
+export async function toExtraArticles(items, now = Date.now()) {
+  const out = [];
+  for (const it of items || []) {
+    if (!it?.title || !it?.link) continue;
+    out.push({
+      articleId: it.id || (await hashArticleId(it.link)),
+      title: it.title,
+      link: it.link,
+      source: it.source || '',
+      category: '속보 검색',
+      pubDate: it.pubDate || '',
+      firstSeenMs: now,
+    });
+  }
+  return out;
+}

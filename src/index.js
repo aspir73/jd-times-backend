@@ -10,6 +10,8 @@ import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
 import { isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
+import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
+import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
 
 /**
  * 매시 정각 Cron (wrangler.toml crons와 같은 문자열이어야 함).
@@ -19,6 +21,8 @@ import { isHourlyCollectRun } from './collectSchedule.js';
 const HOURLY_CRON = '0 * * * *';
 // 외부 요청 50개 한도 안. NAS 릴레이 일괄 변환이면 요청 1개에 15건(실제로는 실행 시간 4분 상한이 먼저 걸림), 예전 릴레이면 1건
 const DECODE_ONLY_BUDGET = 45;
+// 수집하지 않는 시각의 속보 검색 1개(NAS 릴레이 실패 시 직접 요청까지 최대 2개) + 속보 푸시 알림 몫
+const BREAKING_REQUEST_RESERVE = 4;
 import {
   verifyGoogleIdToken,
   upsertGoogleUser,
@@ -743,13 +747,35 @@ async function routeAdmin(request, env, admin, pathname) {
       } catch (err) {
         autoPick = { error: String(err?.message || err) };
       }
-      return json({ ...data, autoPick });
+      return json({ ...data, autoPick, breaking: await getBreaking(env).catch(() => null) });
     } catch (err) {
       if (err instanceof CeoReportError) {
         return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
       }
       throw err;
     }
+  }
+  // 긴급 속보 카드 (앱이 열려 있는 동안 몇 분마다 확인) + 푸시 알림 구독
+  if (pathname === '/api/admin/breaking' && method === 'GET') {
+    return json({ breaking: await getBreaking(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
+  }
+  if (pathname === '/api/admin/push/subscribe' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await addSubscription(env, admin.id, body?.subscription, request.headers.get('User-Agent') || '');
+    return json(r, r.ok ? 200 : 400);
+  }
+  if (pathname === '/api/admin/push/unsubscribe' && method === 'POST') {
+    const body = await readJson(request);
+    return json(await removeSubscription(env, admin.id, String(body?.endpoint || '')));
+  }
+  if (pathname === '/api/admin/push/test' && method === 'POST') {
+    return json(
+      await sendPushToAll(
+        env,
+        { title: 'JD Times 알림 테스트', body: '긴급 속보가 감지되면 이렇게 알려 드립니다.', url: '/', tag: 'jd-times-test' },
+        { userId: admin.id }
+      )
+    );
   }
   if (pathname === '/api/admin/stats' && method === 'GET') {
     return json(await getAdminStats(env.DB));
@@ -874,6 +900,24 @@ async function runScheduledArchive(env) {
   }
 }
 
+/** 긴급 속보 감지 (src/breakingNews.js). search면 구글 뉴스 속보 검색 1개를 따로 받아 후보에 더한다 */
+async function runBreakingDetection(env, { search = false } = {}) {
+  let extraArticles = [];
+  if (search) {
+    try {
+      const items = await fetchArticlesForFeed(
+        { id: null, title: '긴급 속보 검색', category: '속보 검색', rss_url: buildGoogleRssUrl(BREAKING_SEARCH_QUERY) },
+        env,
+        true
+      );
+      extraArticles = await toExtraArticles(items);
+    } catch (err) {
+      console.log('[cron] 속보 검색 실패(무시):', String(err?.message || err));
+    }
+  }
+  return detectBreaking(env, { extraArticles, notify: (payload) => sendPushToAll(env, payload) });
+}
+
 // ============================================================
 // 라우팅
 // ============================================================
@@ -986,6 +1030,13 @@ export default {
           .catch((err) => console.log('[cron] 표시 리셋 실패:', String(err?.message || err)))
       );
     }
+    // 모든 수집·변환 실행이 끝나면 긴급 속보를 확인한다 (새 Cron 없음). 수집하지 않는 매시 정각엔 속보 검색 1개를 따로 받아 함께 본다.
+    const thenBreaking = (work, { search = false } = {}) =>
+      work
+        .catch((err) => console.log('[cron] 작업 실패:', String(err?.message || err)))
+        .then(() => runBreakingDetection(env, { search }))
+        .then((r) => console.log('[cron] 긴급 속보:', JSON.stringify(r).slice(0, 300)))
+        .catch((err) => console.log('[cron] 긴급 속보 확인 실패:', String(err?.message || err)));
     const thenIntradayExport = (work) =>
       intradayExport
         ? work
@@ -999,24 +1050,29 @@ export default {
       // 01:00 UTC = 오전 10시 KST — Today News 확정 시점.
       // 마감 직전 마지막 수집을 한 번 더 한다(막판에 나온 기사도 놓치지 않도록).
       // ('보안'·'LG전자' 표시 상태 리셋은 2026-12-07부터 스크랩 마감과 같은 자정으로 옮김 — 아래 15:00 UTC)
-      ctx.waitUntil(runScheduledArchive(env));
+      ctx.waitUntil(thenBreaking(runScheduledArchive(env)));
     } else if (isDailyExportRun(event)) {
       // 21:30 UTC = 오전 6시30분 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다.
       ctx.waitUntil(
-        runScheduledArchive(env)
-          .then(() => sendDailyExport(env, { endMs: event.scheduledTime }))
-          .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
-          .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
+        thenBreaking(
+          runScheduledArchive(env)
+            .then(() => sendDailyExport(env, { endMs: event.scheduledTime }))
+            .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
+            .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
+        )
       );
     } else if (event.cron === HOURLY_CRON && !isHourlyCollectRun(event.scheduledTime)) {
       // 시간대표(src/collectSchedule.js)에서 수집하지 않는 매시 정각 — 원문 링크 변환만 (외부 요청 50개 한도를 변환에 거의 다 씀).
       // 수집 Cron 안의 변환 몫(피드 수에 따라 20건 안팎)만으로는 하루 수집량(150건+)을 못 따라가서 추가.
       // 낮 내보내기가 있는 시각엔 그 요청 1개 몫을 남겨 둔다 (실행당 외부 요청 50개 한도)
       ctx.waitUntil(
-        thenIntradayExport(
-          backfillOriginalLinks(env, intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET)
-            .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
-            .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
+        thenBreaking(
+          thenIntradayExport(
+            backfillOriginalLinks(env, (intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE)
+              .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
+              .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
+          ),
+          { search: true }
         )
       );
     } else {
@@ -1030,7 +1086,7 @@ export default {
       if (!isRedundantHourlyOverlap) {
         // (2026-12-07) CEO 보고 자동 스크랩(importCeoPicks)은 중단 — "CEO 보고" 탭이 이제 Top 10 전략 인사이트
         // (대시보드 Top 10과 같은 기사)라서, 북마크로 넣으면 Top 10 자동 스크랩 리셋에서 보호돼 스크랩이 쌓인다.
-        ctx.waitUntil(thenIntradayExport(runScheduledArchive(env)));
+        ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env))));
       }
     }
   },
