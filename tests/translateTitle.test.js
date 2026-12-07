@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isForeignTitle, translateTitleIfForeign } from '../src/utils/translateTitle.js';
+import { applyChineseTitleTranslations, isChineseTitle, isForeignTitle, translateTitleIfForeign } from '../src/utils/translateTitle.js';
 
 test('foreign title detection', () => {
   assert.equal(isForeignTitle('Google brings Gemini to Nest speakers - The Verge'), true);
@@ -24,4 +24,33 @@ test('translates foreign titles, strips the source suffix, falls back on failure
   const english = { run: async () => ({ translated_text: 'still english' }) };
   assert.equal(await translateTitleIfForeign(english, 'Apple news'), 'Apple news');
   assert.equal(await translateTitleIfForeign(undefined, 'Apple news'), 'Apple news');
+});
+
+
+test('Chinese title detection', () => {
+  assert.ok(isChineseTitle('华为发布鸿蒙智能家居新品'));
+  assert.ok(isChineseTitle('小米 HyperOS 3 正式推送'));
+  assert.equal(isChineseTitle('中, 화웨이 AI칩으로 훈련'), false); // 한글 기사
+  assert.equal(isChineseTitle('Samsung unveils new TV'), false);
+  assert.ok(isForeignTitle('华为发布新品'));
+});
+
+test('applyChineseTitleTranslations translates once and reuses the KV map', async () => {
+  const m = new Map();
+  const calls = [];
+  const env = {
+    RSS_CACHE: { get: async (k) => (m.has(k) ? JSON.parse(m.get(k)) : null), put: async (k, v) => void m.set(k, v) },
+    AI: { run: async (_model, input) => (calls.push(input), { translated_text: '화웨이, 스마트홈 신제품 발표' }) },
+  };
+  const a = [{ articleId: 'x', title: '华为发布智能家居新品' }, { articleId: 'k', title: '삼성 TV' }];
+  await applyChineseTitleTranslations(env, a);
+  assert.equal(a[0].title, '[외신] 화웨이, 스마트홈 신제품 발표');
+  assert.equal(a[0].originalTitle, '华为发布智能家居新品');
+  assert.equal(a[1].title, '삼성 TV');
+  assert.equal(calls[0].source_lang, 'zh');
+
+  const b = [{ articleId: 'x', title: '华为发布智能家居新品' }];
+  await applyChineseTitleTranslations(env, b);
+  assert.equal(b[0].title, '[외신] 화웨이, 스마트홈 신제품 발표');
+  assert.equal(calls.length, 1); // 두 번째는 번역 호출 없음
 });

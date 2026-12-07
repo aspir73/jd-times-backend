@@ -8,7 +8,7 @@ import { backfillOriginalLinks, isDailyExportRun, isIntradayExportRun, sendDaily
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
-import { isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
+import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { isHourlyCollectRun } from './collectSchedule.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
@@ -277,6 +277,13 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
     ...a,
     embedding: archivedMap.get(a.articleId)?.embedding ?? null,
   }));
+
+  // 중국어 기사 제목은 번역해서 보여 주고 아카이브에도 번역 제목으로 저장 (2026-12-07 사용자 요청). 실패해도 원제로 보임
+  try {
+    await applyChineseTitleTranslations(env, [...freshArticles, ...archivedMap.values()], { maxNew: 8 });
+  } catch (err) {
+    console.log('[rss] 중국어 제목 번역 실패(무시):', String(err?.message || err));
+  }
 
   // 아카이브 반영은 응답을 기다리지 않고 백그라운드로 처리 (실패해도 응답에는 영향 없음)
   // 시간창 필터와 무관하게 이번에 새로 수집한 기사는 전부 저장 — "전체 기간" 검색의 완전성을 위해
@@ -885,6 +892,13 @@ async function runScheduledArchive(env) {
   }
   console.log('[cron] 임베딩 사전 계산:', priorityItems.filter((a) => a.embedding).length, '/', priorityItems.length);
 
+  // 중국어 기사 제목은 번역 제목으로 저장 (시트 내보내기·대시보드·긴급 속보에도 번역 제목이 나가도록)
+  try {
+    const r = await applyChineseTitleTranslations(env, withIds, { maxNew: 30 });
+    if (r.translated) console.log('[cron] 중국어 제목 번역:', JSON.stringify(r));
+  } catch (err) {
+    console.log('[cron] 중국어 제목 번역 실패(무시):', String(err?.message || err));
+  }
   await upsertArchivedArticles(env.DB, withIds);
   await recordFeedFetchResults(env.DB, fetchResults);
 
