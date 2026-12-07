@@ -2,6 +2,11 @@ name = "jd-times-backend"
 main = "src/index.js"
 compatibility_date = "2026-07-01"
 
+# 사용자 지정 도메인 (2026-12-08, Cloudflare에서 산 lifedeck.dev — 앱은 news.lifedeck.dev(Vercel))
+# 배포하면 Cloudflare가 DNS 레코드와 인증서를 자동으로 만든다. 기존 workers.dev 주소도 계속 동작(옛 앱·배포 확인용).
+workers_dev = true
+routes = [{ pattern = "news-api.lifedeck.dev", custom_domain = true }]
+
 # 1. D1 데이터베이스 바인딩
 # 생성: wrangler d1 create jd-times-db
 [[d1_databases]]
