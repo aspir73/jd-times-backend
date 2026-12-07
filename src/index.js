@@ -4,7 +4,7 @@ import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
-import { backfillOriginalLinks, sendDailyExport } from './dailyExport.js';
+import { backfillOriginalLinks, dailyExportEndMs, sendDailyExport } from './dailyExport.js';
 import { CRON, planCronRun } from './cronPlan.js';
 import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
@@ -1105,7 +1105,7 @@ export default {
       ctx.waitUntil(
         thenBreaking(
           runScheduledArchive(env, { writeCache: plan.rssCacheWrite })
-            .then(() => sendDailyExport(env, { endMs: event.scheduledTime }))
+            .then(() => sendDailyExport(env, { endMs: dailyExportEndMs(event.scheduledTime) })) // 이번 실행의 수집분까지
             .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
             .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
         )

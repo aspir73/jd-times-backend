@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
   backfillOriginalLinks,
+  dailyExportEndMs,
   formatKst,
   getDailyExportRows,
   sendDailyExport,
@@ -286,4 +287,19 @@ test('intraday (readyOnly) export holds back fresh articles still waiting for li
   const ready = await getDailyExportRows(db, { userId: 1, endMs: END, readyOnly: true });
   // a-in1: 원문 링크 있음 / a-in2: 수집 10시간 지남(변환 못 했어도 보냄) / n-gaveup: 포기 / n-wait: 다음 번에
   assert.deepEqual(ready.map((r) => r.id).sort(), ['a-in1', 'a-in2', 'n-gaveup']);
+});
+
+test('06:30 export includes articles collected in the same run (cut at export time, not 06:30:00)', async () => {
+  const sched = Date.parse('2026-12-07T21:30:00Z'); // 06:30 KST
+  const end = dailyExportEndMs(sched, sched + 75 * 1000);
+  assert.equal(end, sched + 75 * 1000);
+  assert.equal(dailyExportEndMs(sched, sched - 1000), sched); // 시계가 이르면 예정 시각
+  const db = fakeD1();
+  db.sqlite.exec(`INSERT INTO feeds (id, title, type, rss_url, category) VALUES (7, 'TechCrunch', 'RSS', 'https://techcrunch.com/feed/', '외신 IT')`);
+  db.sqlite.exec(`INSERT INTO user_feeds (user_id, feed_id, title, category) VALUES (1, 7, 'TechCrunch', '외신 IT')`);
+  db.sqlite.exec(`INSERT INTO archived_articles (article_id, feed_id, feed_title, title, link, source, category, pub_date, pub_date_epoch, summary, first_seen_at, last_seen_at)
+    VALUES ('nv1', 7, 'TechCrunch', 'Nvidia secret deal', 'https://techcrunch.com/x', 'TechCrunch', '외신 IT', '', ${sched - 7 * 60 * 1000}, '', '2026-12-07 21:30:47', '2026-12-07 21:30:47')`);
+  const ids = async (endMs) => (await getDailyExportRows(db, { userId: 1, endMs })).map((r) => r.id);
+  assert.deepEqual(await ids(sched), []); // 예전: 빠짐
+  assert.deepEqual(await ids(end), ['nv1']);
 });

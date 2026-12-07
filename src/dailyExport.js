@@ -243,6 +243,16 @@ export async function getDailyExportRows(db, { userId, endMs, readyOnly = false 
 }
 
 /**
+ * 06:30 내보내기의 끝 시각 — 같은 실행에서 방금 수집한 기사까지 넣으려고 실행 예정 시각(06:30:00)이 아니라
+ * 수집이 끝난 지금으로 한다. 예전엔 06:30:00에서 잘라 그 실행이 수집한 기사(예: 06:30:47 수집)가 11:00 내보내기까지
+ * 시트에 없어서 07:00 대시보드 회차 후보에서 빠졌다 (2026-12-08 TechCrunch 엔비디아·베이징 기사).
+ * 24시간 창의 앞쪽이 몇 분 밀려 겹치는 기사는 Apps Script가 기사ID로 건너뛴다.
+ */
+export function dailyExportEndMs(scheduledTime, now = Date.now()) {
+  return Math.max(scheduledTime, now);
+}
+
+/**
  * 지난 24시간 수집분을 Apps Script로 보낸다.
  * @returns {Promise<{skipped?:string, sent?:number, originalLinks?:number, response?:any}>}
  */
