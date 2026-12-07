@@ -1,6 +1,7 @@
 # JD Times 백엔드 — 작업 방침
 
 Cloudflare Worker + D1 + KV. 프론트엔드는 별도 저장소 `aspir73/jd-times-frontend`(Next.js, Vercel)다.
+주소(2026-12-08~): 앱 `https://news.lifedeck.dev`(Vercel), 서버 `https://news-api.lifedeck.dev`(Worker 사용자 지정 도메인, `wrangler.toml` routes). 옛 주소 `jd-times-backend.jaedong-jung.workers.dev`도 계속 동작한다.
 이 저장소는 PUBLIC이다 — 비밀값, 개인 이메일, 내부 IP 같은 정보는 코드·커밋·이 파일에 절대 쓰지 않는다.
 
 ## 세션 인계 (PC ↔ 클라우드)
