@@ -6,24 +6,15 @@
  */
 import { CeoReportError } from './ceoReport.js';
 
-const CACHE_TTL_SECONDS = 300;
-const CACHE_KEY = 'today_dashboard:v2';
+// 시트를 읽은 결과는 KV에 오래 두고(2일), 5분이 지난 저장본은 일단 그대로 돌려준 뒤 뒤에서 새로 읽는다(stale-while-revalidate).
+// 대시보드는 하루 3번만 바뀌는데 Apps Script 호출이 1~3초(쉬었다 부르면 더) 걸려 앱 진입이 느렸다 (2026-12-07 사용자 요청).
+const FRESH_MS = 5 * 60 * 1000;
+const STORE_TTL_SECONDS = 2 * 24 * 60 * 60;
+const CACHE_KEY = 'today_dashboard:v3';
 // 앱 회차 탭(07:00·12:00·16:30)용으로 최근 회차를 몇 개 함께 받는다 (오늘 3회 + 어제 몇 회)
 const RECENT_RUNS = 6;
 
-/** @returns {Promise<{run: object|null, runs: object[], spreadsheetUrl: string, fetchedAt: string}>} run = 가장 최근 회차, runs = 최근 회차들(최신순) */
-export async function getTodayDashboard(env, { force = false } = {}) {
-  if (!env.EXPORT_WEBHOOK_URL || !env.EXPORT_WEBHOOK_TOKEN) throw new CeoReportError('CEO_REPORT_NOT_CONFIGURED');
-
-  if (!force && env.RSS_CACHE) {
-    try {
-      const cached = await env.RSS_CACHE.get(CACHE_KEY, 'json');
-      if (cached) return cached;
-    } catch {
-      // 캐시 실패는 무시하고 새로 읽는다
-    }
-  }
-
+async function fetchFromSheet(env) {
   const res = await fetch(env.EXPORT_WEBHOOK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -45,10 +36,37 @@ export async function getTodayDashboard(env, { force = false } = {}) {
   const result = { run: data.runs[0] || null, runs: data.runs, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
   if (env.RSS_CACHE) {
     try {
-      await env.RSS_CACHE.put(CACHE_KEY, JSON.stringify(result), { expirationTtl: CACHE_TTL_SECONDS });
+      await env.RSS_CACHE.put(CACHE_KEY, JSON.stringify({ ...result, storedAt: Date.now() }), { expirationTtl: STORE_TTL_SECONDS });
     } catch {
       // 캐시 저장 실패는 무시
     }
   }
   return result;
+}
+
+/**
+ * @param {{force?: boolean, ctx?: ExecutionContext, now?: number}} opts - ctx가 있으면 오래된 저장본을 바로 주고 뒤에서 새로 읽는다
+ * @returns {Promise<{run: object|null, runs: object[], spreadsheetUrl: string, fetchedAt: string, stale: boolean}>}
+ *   run = 가장 최근 회차, runs = 최근 회차들(최신순), stale = 저장본을 줬고 지금 뒤에서 새로 읽는 중(앱이 잠시 뒤 다시 확인)
+ */
+export async function getTodayDashboard(env, { force = false, ctx, now = Date.now() } = {}) {
+  if (!env.EXPORT_WEBHOOK_URL || !env.EXPORT_WEBHOOK_TOKEN) throw new CeoReportError('CEO_REPORT_NOT_CONFIGURED');
+
+  let cached = null;
+  if (!force && env.RSS_CACHE) {
+    try {
+      cached = await env.RSS_CACHE.get(CACHE_KEY, 'json');
+    } catch {
+      // 캐시 실패는 무시하고 새로 읽는다
+    }
+  }
+  if (cached) {
+    const { storedAt, ...result } = cached;
+    if (now - (storedAt || 0) < FRESH_MS) return { ...result, stale: false };
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(fetchFromSheet(env).catch((err) => console.log('[today-dashboard] 뒤에서 새로 읽기 실패:', String(err?.message || err))));
+      return { ...result, stale: true };
+    }
+  }
+  return { ...(await fetchFromSheet(env)), stale: false };
 }

@@ -50,3 +50,35 @@ test('today dashboard: empty sheet → run null; old Apps Script → APPS_SCRIPT
     globalThis.fetch = realFetch;
   }
 });
+
+test('today dashboard: stale copy is returned at once and refreshed in the background', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({ ok: true, runs: [{ generatedAt: `run-${calls}` }] });
+  };
+  try {
+    const kv = fakeKv();
+    const t0 = Date.now();
+    const first = await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { now: t0 });
+    assert.equal(first.run.generatedAt, 'run-1');
+    assert.equal(first.stale, false);
+
+    // 5분 넘게 지남 → 저장본(run-1)을 바로 주고, 뒤에서 새로 읽음
+    const pending = [];
+    const ctx = { waitUntil: (p) => pending.push(p) };
+    const stale = await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { now: t0 + 10 * 60 * 1000, ctx });
+    assert.equal(stale.run.generatedAt, 'run-1');
+    assert.equal(stale.stale, true);
+    await Promise.all(pending);
+    assert.equal(calls, 2);
+
+    const fresh = await getTodayDashboard({ ...ENV, RSS_CACHE: kv }, { ctx });
+    assert.equal(fresh.run.generatedAt, 'run-2');
+    assert.equal(fresh.stale, false);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

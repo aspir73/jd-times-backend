@@ -280,7 +280,8 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
 
   // 중국어 기사 제목은 번역해서 보여 주고 아카이브에도 번역 제목으로 저장 (2026-12-07 사용자 요청). 실패해도 원제로 보임
   try {
-    await applyChineseTitleTranslations(env, [...freshArticles, ...archivedMap.values()], { maxNew: 8 });
+    // 화면 요청에선 새로 번역하지 않고 저장된 번역만 붙인다(번역은 매시 수집 때 — 앱 진입이 몇 초씩 늦어지던 원인, 2026-12-07)
+    await applyChineseTitleTranslations(env, [...freshArticles, ...archivedMap.values()], { maxNew: 0 });
   } catch (err) {
     console.log('[rss] 중국어 제목 번역 실패(무시):', String(err?.message || err));
   }
@@ -721,7 +722,7 @@ async function handleAdminAssignFeed(request, env, feedId) {
 }
 
 /** /api/admin/* 라우팅 (호출 전에 어드민 권한 확인됨) */
-async function routeAdmin(request, env, admin, pathname) {
+async function routeAdmin(request, env, ctx, admin, pathname) {
   const method = request.method;
 
   // 07시 시트 내보내기를 지금 바로 한 번 실행 (Apps Script 연결 확인용) — 지난 24시간 수집분
@@ -746,7 +747,7 @@ async function routeAdmin(request, env, admin, pathname) {
   if (pathname === '/api/admin/today-dashboard' && method === 'GET') {
     const url = new URL(request.url);
     try {
-      const data = await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true' });
+      const data = await getTodayDashboard(env, { force: url.searchParams.get('force') === 'true', ctx });
       // 아직 넣지 않은 오늘 회차의 Top 10을 이 어드민의 내 스크랩 맨 위에 쌓는다 (그날 첫 회차부터 새로 시작). 실패해도 대시보드는 보여 준다.
       let autoPick;
       try {
@@ -1019,7 +1020,7 @@ export default {
 
       if (pathname.startsWith('/api/admin/')) {
         if (user.role !== 'admin') return json({ error: 'FORBIDDEN' }, 403);
-        return await routeAdmin(request, env, user, pathname);
+        return await routeAdmin(request, env, ctx, user, pathname);
       }
 
       return await routeUser(request, env, ctx, user, pathname);
