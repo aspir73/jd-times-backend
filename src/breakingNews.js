@@ -44,7 +44,8 @@ const MAJOR_TERMS = [
 // (2026-12-07 사용자 요청: '삼성 자회사 기술유출 가담 혐의 변호사 사임' 기사가 '유출'+'사임'+6개 매체로 속보에 뜸)
 const LEGAL_FOLLOWUP_RE = /재판|기소|선고|항소|상고|공판|징역|집행유예|벌금|판결|송치|영장|혐의|피고|변호사|검찰|법원|구속|indicted|sentenced|trial|verdict|court|判决|起诉/i;
 const EXCLUDE_RE = /주가|특징주|목표주가|증시|코스피|코스닥|상한가|하한가|시황|급등|급락|장중|etf|환율|stock|shares|股价|涨停|跌停/i;
-const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티']);
+// 커뮤니티 글은 속보 후보에서 뺀다. 카테고리는 2026-12-08부터 '분야 / 주제' 형식('IT / 커뮤니티'), 옛 이름도 남겨 둔다.
+const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티', 'IT / 커뮤니티']);
 
 const lower = (s) => String(s || '').toLowerCase();
 const hasTerm = (text, terms) => terms.some((t) => (/^[a-z&]+$/.test(t) ? new RegExp(`(^|[^a-z])${t.replace('&', '\\&')}([^a-z]|$)`).test(text) : text.includes(t)));

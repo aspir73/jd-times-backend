@@ -31,6 +31,7 @@ test('pickBreaking: marker story or multi-outlet incident; one outlet without ma
       art('c', 'NHN클라우드, 광주 데이터센터 해킹 당해', '경향신문', 50),
       art('d', '삼성전자 새 TV 공개', '전자신문', 10),
       art('e', 'NHN클라우드 해킹 커뮤니티 글', '클리앙', 10, 'IT 커뮤니티'),
+      art('f', 'NHN클라우드 광주 해킹 소식', 'GeekNews', 10, 'IT / 커뮤니티'),
     ],
     { now: NOW }
   );
