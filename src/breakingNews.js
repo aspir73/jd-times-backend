@@ -16,7 +16,11 @@ const KEEP_SECONDS = 3 * 24 * 3600;
 const SHOW_MS = 6 * 3600 * 1000; // 마지막으로 조건을 만족한 뒤 6시간 동안 카드 표시
 const REWRITE_MS = 3600 * 1000; // 같은 사건이면 lastSeenAt은 1시간에 한 번만 갱신 (카드 표시는 최대 1시간 일찍 끝날 수 있음)
 const SCAN_HOURS = 6; // 같은 사건 묶기(매체 수 세기)에 보는 범위
-const FRESH_HOURS = 3; // 후보 기사는 최근 3시간 안에 처음 수집된 것
+const FRESH_HOURS = 3; // 후보 기사는 최근 3시간 안에 발행·수집된 것
+// 같은 사건 기사가 12시간보다 먼저 나와 있으면 이미 알려진 소식이라 속보가 아니다
+// (2026-12-08 사용자 지적: 12/5부터 보도된 '삼성 모덱서스 인수설'이 12/7 기사를 늦게 다시 수집하면서 속보로 뜸)
+const STALE_HOURS = 12;
+const LOAD_HOURS = 24; // 이미 알려진 소식인지 보려고 최근 24시간 수집분을 읽는다
 const NOTIFIED_KEEP = 40;
 
 const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|\bbreaking(?:\s+news)?\b|突发|快讯/i;
@@ -106,23 +110,38 @@ function isEventTitle(title) {
   return MARKER_RE.test(title) || hasTerm(text, INCIDENT_TERMS) || hasTerm(text, MAJOR_TERMS);
 }
 
+/** 기사 시각 = 발행 시각과 수집 시각 중 이른 쪽 (구글 뉴스는 며칠 지난 기사를 늦게 주기도 함). 미래 발행 시각은 무시 */
+export function articleTimeMs(a, now = Date.now()) {
+  const seen = a?.firstSeenMs || 0;
+  const pub = Date.parse(a?.pubDate || '');
+  if (Number.isFinite(pub) && pub > 0 && pub <= now + 3600 * 1000) return seen ? Math.min(seen, pub) : pub;
+  return seen;
+}
+
 /**
  * 기사 목록에서 지금 보여 줄 속보 1건을 고른다 (순수 함수 — 테스트용).
- * @param {{articleId, title, link, source, category, firstSeenMs}[]} articles
+ * @param {{articleId, title, link, source, category, pubDate, firstSeenMs}[]} articles
  */
 export function pickBreaking(articles, { now = Date.now() } = {}) {
   const fresh = now - FRESH_HOURS * 3600 * 1000;
+  const scanFrom = now - SCAN_HOURS * 3600 * 1000;
+  const staleBefore = now - STALE_HOURS * 3600 * 1000;
   const pool = articles
     .filter((a) => a?.title && a?.link && !EXCLUDED_CATEGORIES.has(a.category))
-    .map((a) => ({ ...a, tokens: titleTokens(a.title) }));
+    .map((a) => ({ ...a, at: articleTimeMs(a, now) }));
 
   let best = null;
   for (const a of pool) {
-    if ((a.firstSeenMs || 0) < fresh) continue;
+    if (a.at < fresh) continue;
     const c = classify(a.title);
     if (!c) continue;
-    // 같은 사건 묶음 — 묶음 안 기사도 사건 기사(해킹·장애·인수 등 또는 속보 표시)여야 센다
-    const cluster = pool.filter((b) => b === a || (sameEvent(a.tokens, b.tokens) && isEventTitle(b.title)));
+    a.tokens ||= titleTokens(a.title);
+    // 같은 사건 기사 — 묶음 안 기사도 사건 기사(해킹·장애·인수 등 또는 속보 표시)여야 한다
+    const same = pool.filter((b) => b === a || (sameEvent(a.tokens, (b.tokens ||= titleTokens(b.title))) && isEventTitle(b.title)));
+    // 12시간보다 먼저 나온 같은 사건 기사가 있으면 이미 알려진 소식 (이 기사 자체에 [속보] 표시가 있으면 새 진전으로 본다)
+    if (!c.marker && same.some((b) => b.at < staleBefore)) continue;
+    // 매체 수는 최근 6시간 안에 나온 기사만 센다
+    const cluster = same.filter((b) => b.at >= scanFrom);
     const outlets = new Set(cluster.map((b) => lower(b.source).trim() || b.link)).size;
     const anyMarker = c.marker || cluster.some((b) => MARKER_RE.test(b.title));
     // 업무 관련 + ([속보]/[긴급] 표시 or 사고를 3곳+·인수/제재 등을 4곳+가 보도), 또는 회사 이름 없어도 대형 사고를 4곳+가 보도
@@ -132,7 +151,7 @@ export function pickBreaking(articles, { now = Date.now() } = {}) {
     const score =
       (anyMarker ? 4 : 0) + Math.min(outlets, 5) + (c.strong ? 3 : 0) + (c.incident ? 2 : 0) + (c.major ? 1 : 0) + (c.marker ? 1 : 0) +
       // 같은 점수면 더 최근 기사
-      (a.firstSeenMs - fresh) / (FRESH_HOURS * 3600 * 1000);
+      (a.at - fresh) / (FRESH_HOURS * 3600 * 1000);
     if (!best || score > best.score) best = { article: a, cluster, outlets, score };
   }
   if (!best) return null;
@@ -140,7 +159,7 @@ export function pickBreaking(articles, { now = Date.now() } = {}) {
   const { article, cluster, outlets, score } = best;
   const related = cluster
     .filter((b) => b !== article)
-    .sort((x, y) => (y.firstSeenMs || 0) - (x.firstSeenMs || 0))
+    .sort((x, y) => y.at - x.at)
     .filter((b, i, arr) => arr.findIndex((o) => lower(o.source) === lower(b.source)) === i)
     .slice(0, 4)
     .map((b) => ({ title: b.title, link: b.link, source: b.source || '' }));
@@ -180,9 +199,9 @@ async function loadRecentArticles(db) {
          FROM archived_articles
         WHERE first_seen_at >= datetime('now', ?)
         ORDER BY first_seen_at DESC
-        LIMIT 600`
+        LIMIT 1500`
     )
-    .bind(`-${SCAN_HOURS} hours`)
+    .bind(`-${LOAD_HOURS} hours`)
     .all();
   return (results || []).map((r) => ({
     articleId: r.article_id,

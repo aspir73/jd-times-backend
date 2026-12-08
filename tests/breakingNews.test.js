@@ -108,3 +108,24 @@ test('breaking: legal follow-up stories are not breaking unless marked [속보]'
   assert.ok(classify('LG CNS 해킹 정황…클라우드PC 접속 중단'));
   assert.ok(classify('오픈AI CEO 전격 사임'));
 });
+
+test('pickBreaking: an old story re-collected late is not breaking (2026-12-08 Modexus case)', () => {
+  const now = Date.parse('2026-12-08T04:00:00Z');
+  const a = (id, title, source, seenMinAgo, pubIso) => ({
+    articleId: id, title, link: `https://x/${id}`, source, category: 'IT / 기업·업계',
+    firstSeenMs: now - seenMinAgo * 60000, pubDate: pubIso ? new Date(pubIso).toUTCString() : '',
+  });
+  const cluster = [
+    a('1', '삼성전자, 20조원대 美 냉각업체 인수설에 "확정된 사항 없어"', '딜사이트', 1, '2026-12-08T01:30:00Z'),
+    a('2', '삼성전자, 美 데이터센터 냉각업체 인수설에 "확정된 사항 없다"', '아이뉴스24', 140, '2026-12-07T07:33:00Z'),
+    a('3', '삼성전자, 美 데이터센터 냉각업체 인수설에 "확정된 사항 없어"', '이투데이', 180, '2026-12-07T06:58:00Z'),
+    a('4', '삼성전자, 미국 데이터센터 냉각업체 인수 보도 관련 미확정 입장', '톱스타뉴스', 300, '2026-12-07T06:44:00Z'),
+    a('5', '삼성전자, 美 냉각업체 모덱서스 인수 임박', '뉴스핌', 180, '2026-12-07T00:13:00Z'),
+  ];
+  assert.equal(pickBreaking(cluster, { now }), null);
+  // 같은 기사들이 모두 방금 발행된 것이었다면 속보가 맞다
+  const freshOnes = cluster.map((x, i) => ({ ...x, pubDate: new Date(now - (20 + i * 10) * 60000).toUTCString() }));
+  assert.ok(pickBreaking(freshOnes, { now }));
+  // 오래된 소식이라도 새로 [속보] 표시가 붙은 기사(새 진전)는 후보가 된다
+  assert.ok(pickBreaking([...cluster, a('6', '[속보] 삼성전자, 美 냉각업체 모덱서스 인수 확정', '연합뉴스', 5, '2026-12-08T03:50:00Z')], { now }));
+});
