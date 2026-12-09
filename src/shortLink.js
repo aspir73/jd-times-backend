@@ -87,7 +87,21 @@ export async function getClickStats(env, { days = 7, limit = 50 } = {}) {
   )
     .bind(`-${d} days`, n)
     .all();
-  return { days: d, items: results || [] };
+  // 일별(KST) 클릭 수 — 대시보드 추이용
+  const { results: daily } = await env.DB.prepare(
+    `SELECT date(clicked_at, '+9 hours') AS day,
+            SUM(CASE WHEN is_bot = 0 THEN 1 ELSE 0 END) AS human_clicks,
+            SUM(CASE WHEN is_bot = 1 THEN 1 ELSE 0 END) AS bot_clicks
+       FROM short_link_clicks WHERE clicked_at >= datetime('now', ?)
+      GROUP BY day ORDER BY day`
+  )
+    .bind(`-${d} days`)
+    .all();
+  const totals = (daily || []).reduce(
+    (t, r) => ({ human: t.human + (r.human_clicks || 0), bot: t.bot + (r.bot_clicks || 0) }),
+    { human: 0, bot: 0 }
+  );
+  return { days: d, totals, daily: daily || [], items: results || [] };
 }
 
 /** GET|HEAD /s/:id 처리. 해당 경로가 아니면 null을 돌려준다. 로그인·API 키 없이 열린다. */

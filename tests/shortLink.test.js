@@ -121,4 +121,6 @@ test('클릭 기록: GET은 기록(봇 구분), HEAD·없는 기사는 기록 �
   assert.equal(stats.items.length, 1);
   assert.equal(stats.items[0].human_clicks, 2);
   assert.equal(stats.items[0].bot_clicks, 1);
+  assert.deepEqual(stats.totals, { human: 2, bot: 1 });
+  assert.equal(stats.daily.length, 1);
 });
