@@ -10,7 +10,7 @@ import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } fro
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
-import { handleShortLink } from './shortLink.js';
+import { handleShortLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
@@ -683,9 +683,12 @@ async function handleGetPicks(request, env, user) {
   // Today/주간/월간 조회 자체가 몇십 초씩 걸리는 문제가 있었다(실측 확인).
   const picks = await getPicks(env.DB, user.id, sinceIso);
   await translateForeignPickTitles(env, user.id, picks);
+  // 메시지 복사용 짧은 링크 ID (보관 기사와 링크가 일치하는 것만, 2026-12-09)
+  const shortIds = await shortIdsFor(env, picks.map((p) => ({ articleId: p.article_id, link: p.link })));
   const picksWithDisplay = picks.map((p) => ({
     ...p,
     pub_date_display: formatKstDisplay(p.pub_date),
+    short_id: shortIds.get(p.article_id) || null,
   }));
   return json({ picks: picksWithDisplay });
 }

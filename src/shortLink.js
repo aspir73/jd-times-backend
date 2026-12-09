@@ -73,36 +73,47 @@ export async function handleShortLink(request, env, pathname) {
 }
 
 /**
- * 대시보드 회차들의 Top 10 항목에 shortId를 붙인다 (보관 기사와 링크가 일치하는 항목만).
- * D1 읽기 1번(기사ID 모음) — 쓰기 없음. 실패하면 붙이지 않고 그대로 돌려준다.
+ * [{articleId, link}] 중 보관 기사와 링크가 일치하는 것의 짧은 ID를 돌려준다 (Map: articleId → shortId).
+ * D1 읽기만(쓰기 없음). 한 번에 최대 maxIds개까지만 확인한다(D1 바인딩 100개·서브리퀘스트 한도 때문). 실패하면 빈 Map.
  */
-export async function attachShortIds(env, runs) {
-  if (!env.DB || !Array.isArray(runs)) return runs;
-  const ids = [...new Set(runs.flatMap((r) => (r?.top || []).map((i) => i?.articleId).filter(Boolean)))];
-  if (!ids.length) return runs;
+export async function shortIdsFor(env, items, { maxIds = 360 } = {}) {
+  const result = new Map();
+  if (!env.DB) return result;
+  const links = new Map();
+  for (const it of items || []) {
+    if (it?.articleId && it?.link && !links.has(it.articleId)) links.set(it.articleId, it.link);
+  }
+  const ids = [...links.keys()].slice(0, maxIds);
   try {
-    const byId = new Map();
-    for (let i = 0; i < ids.length; i += 50) {
-      const chunk = ids.slice(i, i + 50);
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
       const marks = chunk.map(() => '?').join(',');
       const { results } = await env.DB.prepare(
         `SELECT article_id, link, original_link FROM archived_articles WHERE article_id IN (${marks})`
       )
         .bind(...chunk)
         .all();
-      for (const row of results || []) byId.set(row.article_id, row);
+      for (const row of results || []) {
+        const link = links.get(row.article_id);
+        if ([row.original_link, row.link].some((l) => l && comparable(l) === comparable(link))) {
+          result.set(row.article_id, row.article_id.slice(0, SHORT_ID_LENGTH));
+        }
+      }
     }
-    return runs.map((run) => ({
-      ...run,
-      top: (run.top || []).map((item) => {
-        const row = item?.articleId && byId.get(item.articleId);
-        if (!row || !item.link) return item;
-        const same = [row.original_link, row.link].some((l) => l && comparable(l) === comparable(item.link));
-        return same ? { ...item, shortId: item.articleId.slice(0, SHORT_ID_LENGTH) } : item;
-      }),
-    }));
   } catch (err) {
     console.log('[short-link] shortId 붙이기 실패:', String(err?.message || err));
-    return runs;
+    return new Map();
   }
+  return result;
+}
+
+/** 대시보드 회차들의 Top 10 항목에 shortId를 붙인다 (보관 기사와 링크가 일치하는 항목만). */
+export async function attachShortIds(env, runs) {
+  if (!Array.isArray(runs)) return runs;
+  const map = await shortIdsFor(env, runs.flatMap((r) => r?.top || []));
+  if (!map.size) return runs;
+  return runs.map((run) => ({
+    ...run,
+    top: (run.top || []).map((item) => (item?.articleId && map.has(item.articleId) ? { ...item, shortId: map.get(item.articleId) } : item)),
+  }));
 }

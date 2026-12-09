@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { attachShortIds, handleShortLink, pickTarget, stripTracking } from '../src/shortLink.js';
+import { attachShortIds, handleShortLink, shortIdsFor, pickTarget, stripTracking } from '../src/shortLink.js';
 
 function fakeEnv() {
   const sqlite = new DatabaseSync(':memory:');
@@ -78,4 +78,19 @@ test('attachShortIds: 보관 기사 링크와 같은 항목에만 shortId', asyn
   assert.equal(out[0].top[1].shortId, undefined);
   assert.equal(out[0].top[2].shortId, undefined);
   assert.equal(out[0].top[3].shortId, undefined);
+});
+
+test('shortIdsFor: 일치하는 것만 Map에, 90개 넘어도 나눠 조회', async () => {
+  const env = fakeEnv();
+  const items = [];
+  for (let n = 0; n < 200; n++) {
+    const id = n.toString(16).padStart(10, '0').padEnd(64, 'b');
+    add(env, id, `https://s.com/${n}`);
+    items.push({ articleId: id, link: n % 2 ? `https://s.com/${n}` : `https://other.com/${n}` });
+  }
+  const map = await shortIdsFor(env, items);
+  assert.equal(map.size, 100); // 홀수만 링크가 일치
+  assert.equal([...map.values()][0].length, 10);
+  assert.equal((await shortIdsFor(env, items, { maxIds: 10 })).size, 5);
+  assert.equal((await shortIdsFor({}, items)).size, 0);
 });
