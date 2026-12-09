@@ -5,6 +5,7 @@
  * Apps Script 호출이 1~3초 걸려서 KV에 5분 캐시한다 (?force=true면 새로 읽음).
  */
 import { CeoReportError, getCeoReport } from './ceoReport.js';
+import { attachShortIds } from './shortLink.js';
 
 // 시트를 읽은 결과는 KV에 오래 두고(2일), 5분이 지난 저장본은 일단 그대로 돌려준 뒤 뒤에서 새로 읽는다(stale-while-revalidate).
 // 대시보드는 하루 3번만 바뀌는데 Apps Script 호출이 1~3초(쉬었다 부르면 더) 걸려 앱 진입이 느렸다 (2026-12-07 사용자 요청).
@@ -81,7 +82,7 @@ async function fetchFromSheet(env) {
   if (!Array.isArray(data.runs)) throw new CeoReportError('APPS_SCRIPT_OUTDATED');
 
   const ceo = await ceoPromise;
-  const runs = attachInsights(data.runs, ceo?.reports);
+  const runs = await attachShortIds(env, attachInsights(data.runs, ceo?.reports));
   const result = { run: runs[0] || null, runs, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
   if (env.RSS_CACHE) {
     try {

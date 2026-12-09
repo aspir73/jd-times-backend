@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { attachShortIds, handleShortLink, pickTarget, stripTracking } from '../src/shortLink.js';
+
+function fakeEnv() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  const prepare = (sql) => {
+    const make = (params) => ({
+      bind: (...p) => make(p),
+      all: async () => ({ results: sqlite.prepare(sql).all(...params).map((r) => ({ ...r })) }),
+      first: async () => {
+        const r = sqlite.prepare(sql).get(...params);
+        return r ? { ...r } : null;
+      },
+    });
+    return make([]);
+  };
+  return { sqlite, DB: { prepare } };
+}
+const add = (env, id, link, original = null) =>
+  env.sqlite
+    .prepare('INSERT INTO archived_articles (article_id, title, link, original_link) VALUES (?, ?, ?, ?)')
+    .run(id, 't', link, original);
+
+const ID = 'abcdef0123456789'.padEnd(64, '1');
+const get = (path) => new Request(`https://x.test${path}`);
+
+test('stripTracking: 추적 파라미터와 #조각만 뗀다', () => {
+  assert.equal(stripTracking('https://a.com/n/1?utm_source=x&id=7&fbclid=z#top'), 'https://a.com/n/1?id=7');
+  assert.equal(stripTracking('https://a.com/n/1'), 'https://a.com/n/1');
+  assert.equal(stripTracking('not a url'), 'not a url');
+});
+
+test('pickTarget: 원문이 있으면 원문, 구글 뉴스 링크는 뒤로', () => {
+  assert.equal(pickTarget({ link: 'https://news.google.com/rss/articles/x', original_link: 'https://o.com/a?utm_medium=m' }), 'https://o.com/a');
+  assert.equal(pickTarget({ link: 'https://news.google.com/rss/articles/x', original_link: null }), 'https://news.google.com/rss/articles/x');
+  assert.equal(pickTarget({ link: 'javascript:alert(1)' }), null);
+  assert.equal(pickTarget(null), null);
+});
+
+test('/s/<id>: 앞 10자로 찾아 302, 없으면 404, 다른 경로·메서드는 null', async () => {
+  const env = fakeEnv();
+  add(env, ID, 'https://news.google.com/rss/articles/x', 'https://o.com/a');
+  const ok = await handleShortLink(get(`/s/${ID.slice(0, 10)}`), env, `/s/${ID.slice(0, 10)}`);
+  assert.equal(ok.status, 302);
+  assert.equal(ok.headers.get('Location'), 'https://o.com/a');
+  const miss = await handleShortLink(get('/s/0000000000'), env, '/s/0000000000');
+  assert.equal(miss.status, 404);
+  assert.equal(await handleShortLink(get('/api/rss'), env, '/api/rss'), null);
+  assert.equal(await handleShortLink(new Request('https://x.test/s/abcdef0123', { method: 'POST' }), env, '/s/abcdef0123'), null);
+});
+
+test('attachShortIds: 보관 기사 링크와 같은 항목에만 shortId', async () => {
+  const env = fakeEnv();
+  const ID2 = '1234567890'.padEnd(64, 'a');
+  add(env, ID, 'https://news.google.com/rss/articles/x', 'https://o.com/a');
+  add(env, ID2, 'https://p.com/paywalled');
+  const runs = [
+    {
+      generatedAt: '2026-12-09 07:00',
+      top: [
+        { articleId: ID, link: 'https://o.com/a/?utm_source=k' }, // 같은 기사 (추적 파라미터·슬래시 차이)
+        { articleId: ID2, link: 'https://free.com/replacement' }, // 유료 기사를 무료로 바꾼 항목 → 제외
+        { articleId: 'f'.repeat(64), link: 'https://z.com/1' }, // 보관 없음
+        { link: 'https://z.com/2' }, // 기사ID 없음
+      ],
+    },
+  ];
+  const out = await attachShortIds(env, runs);
+  assert.equal(out[0].top[0].shortId, ID.slice(0, 10));
+  assert.equal(out[0].top[1].shortId, undefined);
+  assert.equal(out[0].top[2].shortId, undefined);
+  assert.equal(out[0].top[3].shortId, undefined);
+});

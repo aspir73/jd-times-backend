@@ -1,0 +1,105 @@
+/**
+ * 짧은 기사 링크 (2026-12-09 사용자 요청: 메시지로 복사할 때 긴 원문 주소 때문에 알아보기 어려움).
+ *
+ *   https://news-api.lifedeck.dev/s/<기사ID 앞 10자>  →  302 → 원문 주소
+ *
+ * 새 테이블·KV 쓰기 없이 보관 기사(archived_articles)의 기사ID(SHA-256 hex) 앞부분으로 찾는다.
+ * 대시보드 Top 10 항목에는 시트의 링크가 보관 기사의 링크와 같을 때만 shortId를 붙인다
+ * (유료 기사를 무료 기사로 바꿔 싣는 등 기사ID와 링크가 어긋난 항목은 짧은 링크가 엉뚱한 곳으로 가므로 제외 — 앱은 원래 링크를 쓴다).
+ */
+
+export const SHORT_ID_LENGTH = 10;
+const SHORT_PATH = /^\/s\/([0-9a-f]{8,64})$/;
+
+const TRACKING_PARAM = /^(utm_[a-z0-9_]*|fbclid|gclid|dclid|msclkid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|yclid|ref_src|spm)$/i;
+
+/** 추적용 쿼리(utm_*, fbclid …)와 #조각을 뗀다. 다른 쿼리는 그대로 둔다. 주소가 아니면 그대로 돌려준다. */
+export function stripTracking(url) {
+  try {
+    const u = new URL(url);
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAM.test(key)) u.searchParams.delete(key);
+    }
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+/** 비교용 정규화: 추적 파라미터·조각·끝 슬래시를 뗀 주소 */
+function comparable(url) {
+  return stripTracking(String(url || '').trim()).replace(/\/$/, '');
+}
+
+/** 기사ID 앞부분으로 보관 기사 한 건을 찾는다 (PK 범위 조회 — 전체 스캔 없음) */
+async function findByPrefix(env, prefix) {
+  return env.DB.prepare(
+    `SELECT article_id, link, original_link FROM archived_articles
+      WHERE article_id >= ? AND article_id < ? LIMIT 1`
+  )
+    .bind(prefix, `${prefix}g`) // 'g'는 hex 문자 다음 글자
+    .first();
+}
+
+/** 열어 줄 주소: 변환된 원문이 있으면 원문, 없으면 저장된 링크 (http/https만) */
+export function pickTarget(row) {
+  const candidates = [row?.original_link, row?.link].filter(Boolean);
+  const target = candidates.find((l) => !/^https?:\/\/news\.google\.com\//i.test(l)) || candidates[0];
+  if (!target || !/^https?:\/\//i.test(target)) return null;
+  return stripTracking(target);
+}
+
+/** GET|HEAD /s/:id 처리. 해당 경로가 아니면 null을 돌려준다. 로그인·API 키 없이 열린다. */
+export async function handleShortLink(request, env, pathname) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return null;
+  const match = SHORT_PATH.exec(pathname);
+  if (!match) return null;
+  const row = env.DB ? await findByPrefix(env, match[1]) : null;
+  const target = pickTarget(row);
+  if (!target) {
+    return new Response('링크를 찾을 수 없습니다.', {
+      status: 404,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return new Response(null, {
+    status: 302,
+    headers: { Location: target, 'Cache-Control': 'public, max-age=3600', 'Referrer-Policy': 'no-referrer' },
+  });
+}
+
+/**
+ * 대시보드 회차들의 Top 10 항목에 shortId를 붙인다 (보관 기사와 링크가 일치하는 항목만).
+ * D1 읽기 1번(기사ID 모음) — 쓰기 없음. 실패하면 붙이지 않고 그대로 돌려준다.
+ */
+export async function attachShortIds(env, runs) {
+  if (!env.DB || !Array.isArray(runs)) return runs;
+  const ids = [...new Set(runs.flatMap((r) => (r?.top || []).map((i) => i?.articleId).filter(Boolean)))];
+  if (!ids.length) return runs;
+  try {
+    const byId = new Map();
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      const marks = chunk.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(
+        `SELECT article_id, link, original_link FROM archived_articles WHERE article_id IN (${marks})`
+      )
+        .bind(...chunk)
+        .all();
+      for (const row of results || []) byId.set(row.article_id, row);
+    }
+    return runs.map((run) => ({
+      ...run,
+      top: (run.top || []).map((item) => {
+        const row = item?.articleId && byId.get(item.articleId);
+        if (!row || !item.link) return item;
+        const same = [row.original_link, row.link].some((l) => l && comparable(l) === comparable(item.link));
+        return same ? { ...item, shortId: item.articleId.slice(0, SHORT_ID_LENGTH) } : item;
+      }),
+    }));
+  } catch (err) {
+    console.log('[short-link] shortId 붙이기 실패:', String(err?.message || err));
+    return runs;
+  }
+}
