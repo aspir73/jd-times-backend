@@ -21,7 +21,7 @@ export function freshMsAt(now) {
   return RUN_WINDOWS_KST.some((start) => minute >= start && minute < start + 60) ? FRESH_MS : QUIET_FRESH_MS;
 }
 const STORE_TTL_SECONDS = 2 * 24 * 60 * 60;
-const CACHE_KEY = 'today_dashboard:v5'; // v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08). v5: 짧은 링크 shortId 포함 — 예전 저장본엔 없어서 버림 (2026-12-09)
+const CACHE_KEY = 'today_dashboard:v6'; // v6: 중국 외신 제목 말머리 '[외신_중국]' 통일 (2026-12-09). v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08). v5: 짧은 링크 shortId 포함 — 예전 저장본엔 없어서 버림 (2026-12-09)
 // 앱 회차 탭(07:00·12:00·16:30)용으로 최근 회차를 몇 개 함께 받는다 (오늘 3회 + 어제 몇 회)
 const RECENT_RUNS = 6;
 
@@ -57,6 +57,42 @@ export function attachInsights(runs, reports) {
   });
 }
 
+// 중국 본토 매체 (영문 기사여도 '[외신_중국]'). 도메인 끝이 일치하면 중국 매체로 본다.
+const CHINA_OUTLET_HOSTS = [
+  'globaltimes.cn', 'xinhuanet.com', 'cgtn.com', 'chinadaily.com.cn', 'people.com.cn', 'ithome.com', '36kr.com',
+  'huxiu.com', 'caixin.com', 'sina.com.cn', 'sohu.com', 'qq.com', '163.com', 'cnbeta.com.tw', 'jiemian.com',
+];
+
+function isChinaOutletLink(link) {
+  try {
+    const host = new URL(link).hostname.toLowerCase();
+    return host.endsWith('.cn') || CHINA_OUTLET_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 중국 외신 기사 제목 말머리를 '[외신_중국]'으로 통일한다 (2026-12-09 사용자 요청: 꼭 볼 기사의 중국 외신 표시).
+ * - 예약 작업·수집이 붙인 옛 '[중국] ' → '[외신_중국] '
+ * - 중국 본토 매체 기사에 붙은 '[외신] ' → '[외신_중국] '
+ * 시트의 제목은 그대로 두고 앱으로 나가는 응답에서만 바꾼다(스크랩·복사 문구도 이 제목을 씀).
+ */
+export function tagChinaForeign(item) {
+  const title = String(item?.title || '');
+  if (title.startsWith('[중국]')) return { ...item, title: title.replace(/^\[중국\]\s*/, '[외신_중국] ') };
+  if (title.startsWith('[외신]') && isChinaOutletLink(item.link)) return { ...item, title: title.replace(/^\[외신\]\s*/, '[외신_중국] ') };
+  return item;
+}
+
+function tagChinaInRuns(runs) {
+  return (runs || []).map((run) => ({
+    ...run,
+    top: (run.top || []).map(tagChinaForeign),
+    sections: (run.sections || []).map(tagChinaForeign),
+  }));
+}
+
 async function fetchFromSheet(env) {
   // 인사이트도 같이 읽는다(실패해도 대시보드는 보여 줌)
   const ceoPromise = getCeoReport(env, { days: 3, force: true, store: false }).catch((err) => {
@@ -82,7 +118,7 @@ async function fetchFromSheet(env) {
   if (!Array.isArray(data.runs)) throw new CeoReportError('APPS_SCRIPT_OUTDATED');
 
   const ceo = await ceoPromise;
-  const runs = await attachShortIds(env, attachInsights(data.runs, ceo?.reports));
+  const runs = await attachShortIds(env, attachInsights(tagChinaInRuns(data.runs), ceo?.reports));
   const result = { run: runs[0] || null, runs, spreadsheetUrl: data.spreadsheetUrl || '', fetchedAt: new Date().toISOString() };
   if (env.RSS_CACHE) {
     try {

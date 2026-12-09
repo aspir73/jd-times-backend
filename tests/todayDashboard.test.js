@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getTodayDashboard, attachInsights, freshMsAt } from '../src/todayDashboard.js';
+import { getTodayDashboard, attachInsights, freshMsAt, tagChinaForeign } from '../src/todayDashboard.js';
 
 function fakeKv() {
   const store = new Map();
@@ -110,4 +110,17 @@ test('today dashboard: re-reads every 5 min only around run times, hourly otherw
   assert.equal(freshMsAt(kst('16:45')), 5 * 60 * 1000);
   assert.equal(freshMsAt(kst('10:00')), 60 * 60 * 1000);
   assert.equal(freshMsAt(kst('23:00')), 60 * 60 * 1000);
+});
+
+test('tagChinaForeign: 중국 외신 말머리를 [외신_중국]으로 통일', () => {
+  assert.equal(tagChinaForeign({ title: '[중국] 화웨이, 신제품', link: 'https://www.ithome.com/1' }).title, '[외신_중국] 화웨이, 신제품');
+  assert.equal(
+    tagChinaForeign({ title: '[외신] 중국 AI 기업들, 보안 강화', link: 'https://www.globaltimes.cn/page/1.shtml' }).title,
+    '[외신_중국] 중국 AI 기업들, 보안 강화'
+  );
+  const us = { title: '[외신] 엔비디아, 중국 수출', link: 'https://techcrunch.com/x' };
+  assert.deepEqual(tagChinaForeign(us), us); // 중국을 다뤄도 미국 매체면 그대로
+  const kr = { title: '삼성전자 인수', link: 'https://news.samsung.com/kr/x' };
+  assert.deepEqual(tagChinaForeign(kr), kr);
+  assert.equal(tagChinaForeign({ title: '[외신] x', link: 'not a url' }).title, '[외신] x');
 });
