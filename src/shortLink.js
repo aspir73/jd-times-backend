@@ -53,8 +53,45 @@ export function pickTarget(row) {
   return stripTracking(target);
 }
 
+// 링크 미리보기·검색·모니터링 봇 (카톡·슬랙·페이스북·텔레그램 등은 메시지에 올라온 순간 주소를 한 번 연다)
+// 카톡·라인·네이버 앱 안의 브라우저는 사람 클릭이라 'kakaotalk'·'line'·'naver' 단독은 봇으로 보지 않는다 (미리보기는 kakaotalk-scrap·Yeti·LinkPreview 등)
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|kakaotalk-scrap|slack|telegram|whatsapp|discord|skype|yeti|daumoa|embedly|google-|apis-google|curl|wget|python|java\/|go-http|okhttp|node-fetch|axios|uptime|monitor|headless/i;
+
+/** 사람 클릭이 아닌 요청(미리보기 봇 등)이거나 User-Agent가 없으면 true */
+export function isBotUserAgent(ua) {
+  const s = String(ua || '').trim();
+  return !s || BOT_UA.test(s);
+}
+
+/** 클릭 1건 기록 (D1 쓰기 1행). 실패해도 이동에는 영향 없게 호출하는 쪽에서 catch한다. */
+export async function recordClick(env, articleId, ua) {
+  await env.DB.prepare('INSERT INTO short_link_clicks (article_id, is_bot, ua) VALUES (?, ?, ?)')
+    .bind(articleId, isBotUserAgent(ua) ? 1 : 0, String(ua || '').slice(0, 120))
+    .run();
+}
+
+/** 기사별 클릭 수 (최근 days일): 사람 클릭·봇 클릭·마지막 클릭. 사람 클릭 많은 순. */
+export async function getClickStats(env, { days = 7, limit = 50 } = {}) {
+  const d = Math.min(Math.max(Number(days) || 7, 1), 90);
+  const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const { results } = await env.DB.prepare(
+    `SELECT c.article_id, a.title, a.source,
+            SUM(CASE WHEN c.is_bot = 0 THEN 1 ELSE 0 END) AS human_clicks,
+            SUM(CASE WHEN c.is_bot = 1 THEN 1 ELSE 0 END) AS bot_clicks,
+            MAX(c.clicked_at) AS last_click
+       FROM short_link_clicks c LEFT JOIN archived_articles a ON a.article_id = c.article_id
+      WHERE c.clicked_at >= datetime('now', ?)
+      GROUP BY c.article_id
+      ORDER BY human_clicks DESC, bot_clicks DESC
+      LIMIT ?`
+  )
+    .bind(`-${d} days`, n)
+    .all();
+  return { days: d, items: results || [] };
+}
+
 /** GET|HEAD /s/:id 처리. 해당 경로가 아니면 null을 돌려준다. 로그인·API 키 없이 열린다. */
-export async function handleShortLink(request, env, pathname) {
+export async function handleShortLink(request, env, pathname, ctx) {
   if (request.method !== 'GET' && request.method !== 'HEAD') return null;
   const match = SHORT_PATH.exec(pathname);
   if (!match) return null;
@@ -65,6 +102,14 @@ export async function handleShortLink(request, env, pathname) {
       status: 404,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     });
+  }
+  // 클릭 기록 — 이동을 늦추거나 막지 않도록 응답 뒤에 쓰고, 실패는 무시한다 (HEAD는 기록하지 않음)
+  if (request.method === 'GET' && row?.article_id) {
+    const log = recordClick(env, row.article_id, request.headers.get('User-Agent')).catch((err) =>
+      console.log('[short-link] 클릭 기록 실패:', String(err?.message || err))
+    );
+    if (ctx?.waitUntil) ctx.waitUntil(log);
+    else await log;
   }
   return new Response(null, {
     status: 302,

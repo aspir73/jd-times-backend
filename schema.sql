@@ -120,3 +120,14 @@ CREATE TABLE IF NOT EXISTS archived_articles (
 CREATE INDEX IF NOT EXISTS idx_archived_feed ON archived_articles(feed_id);
 CREATE INDEX IF NOT EXISTS idx_archived_pub_date_epoch ON archived_articles(pub_date_epoch);
 CREATE INDEX IF NOT EXISTS idx_archived_first_seen ON archived_articles(first_seen_at);
+
+-- 짧은 링크(/s/<id>) 클릭 로그 (migration_011)
+CREATE TABLE IF NOT EXISTS short_link_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  article_id TEXT NOT NULL,
+  clicked_at TEXT NOT NULL DEFAULT (datetime('now')),
+  is_bot INTEGER NOT NULL DEFAULT 0,
+  ua TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_short_clicks_article ON short_link_clicks(article_id, clicked_at);
+CREATE INDEX IF NOT EXISTS idx_short_clicks_time ON short_link_clicks(clicked_at);

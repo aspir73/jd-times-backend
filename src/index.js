@@ -10,7 +10,7 @@ import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } fro
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
-import { handleShortLink, shortIdsFor } from './shortLink.js';
+import { getClickStats, handleShortLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
@@ -755,6 +755,11 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
       throw err;
     }
   }
+  // 짧은 링크 클릭 수 (기사별, 사람/봇 구분): ?days=7&limit=50
+  if (pathname === '/api/admin/short-link-stats' && method === 'GET') {
+    const url = new URL(request.url);
+    return json(await getClickStats(env, { days: url.searchParams.get('days'), limit: url.searchParams.get('limit') }));
+  }
   // Today News 대시보드: 구글 시트 "Today 대시보드" 탭의 가장 최근 회차 (하루 3번 Claude 예약 작업이 채움)
   if (pathname === '/api/admin/today-dashboard' && method === 'GET') {
     const url = new URL(request.url);
@@ -1020,7 +1025,7 @@ export default {
 
     // 짧은 기사 링크(/s/<id>)는 메시지로 받은 사람이 로그인·API 키 없이 열어야 하므로 인증 앞에서 처리
     try {
-      const short = await handleShortLink(request, env, pathname);
+      const short = await handleShortLink(request, env, pathname, ctx);
       if (short) return short;
     } catch (err) {
       return new Response('링크를 열 수 없습니다.', { status: 500 });

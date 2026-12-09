@@ -94,3 +94,31 @@ test('shortIdsFor: 일치하는 것만 Map에, 90개 넘어도 나눠 조회', a
   assert.equal((await shortIdsFor(env, items, { maxIds: 10 })).size, 5);
   assert.equal((await shortIdsFor({}, items)).size, 0);
 });
+
+test('클릭 기록: GET은 기록(봇 구분), HEAD·없는 기사는 기록 안 함, 집계는 사람 클릭순', async () => {
+  const { isBotUserAgent, getClickStats } = await import('../src/shortLink.js');
+  assert.equal(isBotUserAgent('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36'), false);
+  assert.equal(isBotUserAgent('facebookexternalhit/1.1'), true);
+  assert.equal(isBotUserAgent('Slackbot-LinkExpanding 1.0'), true);
+  assert.equal(isBotUserAgent(''), true);
+  assert.equal(isBotUserAgent('Mozilla/5.0 (Linux; Android 14) KakaoTalk/10.0 NAVER(inapp)'), false);
+
+  const env = fakeEnv();
+  env.DB.prepare = ((orig) => (sql) => {
+    const q = orig(sql);
+    const run = (params) => ({ ...q.bind(...params), run: async () => env.sqlite.prepare(sql).run(...params) });
+    return { ...q, bind: (...p) => run(p) };
+  })(env.DB.prepare);
+  add(env, ID, 'https://news.google.com/rss/articles/x', 'https://o.com/a');
+  const human = 'Mozilla/5.0 (iPhone) Safari/604.1';
+  const mk = (method, ua) => new Request(`https://x.test/s/${ID.slice(0, 10)}`, { method, headers: { 'User-Agent': ua } });
+  await handleShortLink(mk('GET', human), env, `/s/${ID.slice(0, 10)}`);
+  await handleShortLink(mk('GET', human), env, `/s/${ID.slice(0, 10)}`);
+  await handleShortLink(mk('GET', 'KakaoTalk-Scrap/1.0'), env, `/s/${ID.slice(0, 10)}`);
+  await handleShortLink(mk('HEAD', human), env, `/s/${ID.slice(0, 10)}`);
+  await handleShortLink(mk('GET', human), env, '/s/00000000ff');
+  const stats = await getClickStats(env, { days: 1 });
+  assert.equal(stats.items.length, 1);
+  assert.equal(stats.items[0].human_clicks, 2);
+  assert.equal(stats.items[0].bot_clicks, 1);
+});
