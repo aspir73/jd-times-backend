@@ -21,7 +21,7 @@ export function freshMsAt(now) {
   return RUN_WINDOWS_KST.some((start) => minute >= start && minute < start + 60) ? FRESH_MS : QUIET_FRESH_MS;
 }
 const STORE_TTL_SECONDS = 2 * 24 * 60 * 60;
-const CACHE_KEY = 'today_dashboard:v4'; // v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08)
+const CACHE_KEY = 'today_dashboard:v5'; // v4: Top 10 항목에 인사이트(insight) 포함 (2026-12-08). v5: 짧은 링크 shortId 포함 — 예전 저장본엔 없어서 버림 (2026-12-09)
 // 앱 회차 탭(07:00·12:00·16:30)용으로 최근 회차를 몇 개 함께 받는다 (오늘 3회 + 어제 몇 회)
 const RECENT_RUNS = 6;
 
