@@ -18,7 +18,7 @@ test('cron plan: a weekday matches the old four-cron schedule', () => {
   const expect = {
     '00:00': 'collect', '00:30': 'none', '01:00': 'decode', '03:00': 'collect', '05:00': 'decode',
     '06:00': 'collect', '06:30': 'collect', '07:00': 'collect', '07:30': 'collect', '08:00': 'collect', '08:30': 'collect',
-    '09:00': 'collect', '09:30': 'collect', '10:00': 'collect', '10:30': 'none', '11:00': 'collect', '12:30': 'none',
+    '09:00': 'collect', '09:30': 'collect', '10:00': 'collect', '10:30': 'decode', '11:00': 'collect', '12:30': 'none', '15:30': 'decode', '16:30': 'none',
     '18:00': 'collect', '19:00': 'decode', '20:00': 'decode', '21:00': 'collect', '22:00': 'decode', '23:30': 'none',
   };
   for (const [t, work] of Object.entries(expect)) assert.equal(planCronRun(kst(`${day} ${t}`)).work, work, t);
@@ -52,4 +52,17 @@ test('cron plan: exports and marker reset happen at the right runs only', () => 
   assert.deepEqual(cacheRuns, ['00:00', '06:00', '12:00', '18:00']);
   // 06:30 내보내기 회차는 수집도 한다
   assert.equal(planCronRun(kst(`${day} 06:30`)).work, 'collect');
+});
+
+test('cron plan: 10:30 and 15:30 decode only (before the 11:00/16:00 exports), every day', () => {
+  for (const day of ['2026-12-08', '2026-12-12']) {
+    for (const t of ['10:30', '15:30']) {
+      const p = planCronRun(kst(`${day} ${t}`));
+      assert.equal(p.work, 'decode', `${day} ${t}`);
+      assert.equal(p.intradayExport, false);
+      assert.equal(p.dailyExport, false);
+    }
+    assert.equal(planCronRun(kst(`${day} 11:30`)).work, 'none');
+    assert.equal(planCronRun(kst(`${day} 14:30`)).work, 'none');
+  }
 });

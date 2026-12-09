@@ -277,15 +277,15 @@ test('intraday (readyOnly) export holds back fresh articles still waiting for li
   const ins = db.sqlite.prepare(`INSERT INTO archived_articles
       (article_id, feed_id, feed_title, title, link, source, category, pub_date, pub_date_epoch, summary, first_seen_at, original_link, decode_attempts)
       VALUES (?, 1, '보안', ?, ?, '보안뉴스', '보안', '', ?, '요약', ?, NULL, ?)`);
-  // 기준 시각 22:00 UTC의 1시간 전 수집: 변환 대기 중(보류) / 3번 실패해 포기(보냄)
-  ins.run('n-wait', '방금 수집, 변환 대기', GOOGLE(6), Date.parse('2026-11-27T20:30:00Z'), '2026-11-27 21:00:00', 0);
+  // 기준 시각 22:00 UTC 직전 수집(1시간 안): 변환 대기 중(보류) / 3번 실패해 포기(보냄)
+  ins.run('n-wait', '방금 수집, 변환 대기', GOOGLE(6), Date.parse('2026-11-27T21:10:00Z'), '2026-11-27 21:40:00', 0);
   ins.run('n-gaveup', '방금 수집, 변환 포기', GOOGLE(7), Date.parse('2026-11-27T20:30:00Z'), '2026-11-27 21:00:00', 3);
 
   const all = await getDailyExportRows(db, { userId: 1, endMs: END });
   assert.deepEqual(all.map((r) => r.id).sort(), ['a-in1', 'a-in2', 'n-gaveup', 'n-wait']);
 
   const ready = await getDailyExportRows(db, { userId: 1, endMs: END, readyOnly: true });
-  // a-in1: 원문 링크 있음 / a-in2: 수집 10시간 지남(변환 못 했어도 보냄) / n-gaveup: 포기 / n-wait: 다음 번에
+  // a-in1: 원문 링크 있음 / a-in2: 수집 10시간 지남(변환 못 했어도 보냄, 기준 1시간) / n-gaveup: 포기 / n-wait: 다음 번에
   assert.deepEqual(ready.map((r) => r.id).sort(), ['a-in1', 'a-in2', 'n-gaveup']);
 });
 

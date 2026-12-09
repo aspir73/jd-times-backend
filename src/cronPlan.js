@@ -5,6 +5,8 @@
  * 예전 Cron과 같은 일정:
  * - 06:30~10:00 KST는 30분마다 수집 (예전 '*\/30 21-23 * * *'·'30 0 * * *'·'0 1 * * *' + 매시 정각)
  * - 그 밖의 정각은 시간대표(src/collectSchedule.js)대로 수집, 수집하지 않는 정각엔 원문 링크 변환만
+ * - 10:30·15:30은 원문 링크 변환만 한다 (2026-12-09: 낮 내보내기(11:00·16:00) 직전에 그 사이 수집분을 변환해 두려고. 낮엔 매시 수집만 해서
+ *   변환이 없었고, 그 바람에 16:00 묶음의 원문 링크·요약 채움이 1%였다)
  * - 그 밖의 30분엔 아무것도 하지 않음
  * - 06:30 시트 내보내기, 11:00·16:00 낮 시트 내보내기, 00:00 보안·LG전자 표시 리셋
  * - RSS 원본 KV 캐시(장애 때 마지막 수단)는 0·6·12·18시 정각 수집 때만 갱신 (2026-12-08 KV 하루 쓰기 1,000번 한도 —
@@ -20,6 +22,7 @@ export const CRON = '*/30 * * * *';
 const KST_OFFSET_MS = 9 * 3600 * 1000;
 const MORNING_START = 6 * 60 + 30; // 06:30 KST
 const MORNING_END = 10 * 60; // 10:00 KST
+const PRE_EXPORT_DECODE_MINUTES = [10 * 60 + 30, 15 * 60 + 30]; // 10:30·15:30 KST — 낮 내보내기 30분 전 변환 전용 실행
 
 /**
  * @param {number} scheduledTime epoch ms (event.scheduledTime)
@@ -35,7 +38,7 @@ export function planCronRun(scheduledTime) {
 
   let work;
   if (morning) work = 'collect';
-  else if (!onTheHour) work = 'none';
+  else if (!onTheHour) work = minuteOfDay >= PRE_EXPORT_DECODE_MINUTES[0] && minuteOfDay < PRE_EXPORT_DECODE_MINUTES[0] + 15 || minuteOfDay >= PRE_EXPORT_DECODE_MINUTES[1] && minuteOfDay < PRE_EXPORT_DECODE_MINUTES[1] + 15 ? 'decode' : 'none';
   else work = isHourlyCollectRun(scheduledTime) ? 'collect' : 'decode';
 
   return {

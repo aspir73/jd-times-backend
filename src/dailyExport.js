@@ -34,7 +34,9 @@ const BACKFILL_DEADLINE_MS = 4 * 60 * 1000;
 /** 낮 시간 추가 내보내기 시각(KST 시, 정각 회차 — src/cronPlan.js) — Today News 대시보드 예약 작업(12:00·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
 export const INTRADAY_EXPORT_HOURS_KST = new Set([11, 16]);
 /** 낮 내보내기에서 원문 링크 변환을 기다려 주는 시간 — 이보다 오래된 기사는 변환이 안 됐어도 보낸다 */
-export const INTRADAY_READY_AGE_MS = 3 * 3600 * 1000;
+// 2026-12-09: 3시간 → 1시간. 내보내기 30분 전(10:30·15:30)에 변환을 돌리므로 대부분 이미 변환돼 있고, 못 한 행만 1시간 뒤엔 그냥 보낸다
+// (예전엔 3시간을 기다린 변환 안 된 행이 그대로 나가 16:00 묶음 원문 링크가 1%였다)
+export const INTRADAY_READY_AGE_MS = 1 * 3600 * 1000;
 
 /**
  * 변환 안 된 최근 기사 링크를 원문 주소로 바꿔 저장(요약도 함께). 오래된 것부터.
@@ -207,7 +209,7 @@ export async function getDailyExportRows(db, { userId, endMs, readyOnly = false 
   // 낮 추가 내보내기: 아직 원문 링크 변환을 기다리는 기사는 이번엔 빼고 다음 내보내기에 보낸다.
   // Apps Script는 이미 들어간 행을 고치지 않으므로, 변환 전에 보내면 구글 뉴스 링크·빈 요약으로 굳어 버린다
   // (CEO 보고 품질도 같이 떨어짐). 변환이 끝났거나(원문 링크), 원래 원문이거나, 3번 실패로 포기했거나,
-  // 수집된 지 3시간이 지난 기사만 보낸다.
+  // 수집된 지 1시간이 지난 기사만 보낸다.
   if (readyOnly) {
     fresh = fresh.filter(
       (r) =>
