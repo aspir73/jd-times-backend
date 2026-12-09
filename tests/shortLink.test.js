@@ -38,6 +38,10 @@ test('pickTarget: 원문이 있으면 원문, 구글 뉴스 링크는 뒤로', (
   assert.equal(pickTarget({ link: 'https://news.google.com/rss/articles/x', original_link: 'https://o.com/a?utm_medium=m' }), 'https://o.com/a');
   assert.equal(pickTarget({ link: 'https://news.google.com/rss/articles/x', original_link: null }), 'https://news.google.com/rss/articles/x');
   assert.equal(pickTarget({ link: 'javascript:alert(1)' }), null);
+  assert.equal(
+    pickTarget({ link: 'https://news.google.com/rss/articles/x', original_link: 'https://www.etnews.com/tools/image_popup.html?v=1' }),
+    'https://news.google.com/rss/articles/x'
+  );
   assert.equal(pickTarget(null), null);
 });
 

@@ -8,6 +8,8 @@
  * (유료 기사를 무료 기사로 바꿔 싣는 등 기사ID와 링크가 어긋난 항목은 짧은 링크가 엉뚱한 곳으로 가므로 제외 — 앱은 원래 링크를 쓴다).
  */
 
+import { isJunkArticleUrl } from './utils/articleText.js';
+
 export const SHORT_ID_LENGTH = 10;
 const SHORT_PATH = /^\/s\/([0-9a-f]{8,64})$/;
 
@@ -44,7 +46,8 @@ async function findByPrefix(env, prefix) {
 
 /** 열어 줄 주소: 변환된 원문이 있으면 원문, 없으면 저장된 링크 (http/https만) */
 export function pickTarget(row) {
-  const candidates = [row?.original_link, row?.link].filter(Boolean);
+  // 사진 팝업·스크립트 같은 기사 아닌 주소(변환 결과가 이럴 때가 있음 — 전자신문 image_popup)는 건너뛴다
+  const candidates = [row?.original_link, row?.link].filter((l) => l && !isJunkArticleUrl(l));
   const target = candidates.find((l) => !/^https?:\/\/news\.google\.com\//i.test(l)) || candidates[0];
   if (!target || !/^https?:\/\//i.test(target)) return null;
   return stripTracking(target);
