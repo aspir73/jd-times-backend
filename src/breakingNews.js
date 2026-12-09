@@ -47,6 +47,9 @@ const MAJOR_TERMS = [
 // 이미 알려진 사건의 수사·재판 후속 기사 — [속보] 표시가 없으면 긴급 속보로 보지 않는다
 // (2026-12-07 사용자 요청: '삼성 자회사 기술유출 가담 혐의 변호사 사임' 기사가 '유출'+'사임'+6개 매체로 속보에 뜸)
 const LEGAL_FOLLOWUP_RE = /재판|기소|선고|항소|상고|공판|징역|집행유예|벌금|판결|송치|영장|혐의|피고|변호사|검찰|법원|구속|indicted|sentenced|trial|verdict|court|判决|起诉/i;
+// 당국의 주문·점검·예방 당부, 위협 전망 같은 '정책·경고' 기사 — 사고가 실제로 일어난 게 아니므로 [속보] 표시가 없으면 긴급 속보가 아니다
+// (2026-12-09 사용자 지적: '해킹 위협 커진 보험 영업망…금감원, GA 보안 관리 고삐'가 해킹+6개 매체로 속보에 뜸)
+const POLICY_WARNING_RE = /주문|당부|권고|권유|강화|점검|고삐|우려|위협|대책|가이드라인|지침|예방|대비|캠페인|촉구|요구|당국|감독|감사|경고|주의보|전망|분석|진단|토론|세미나|간담회/;
 const EXCLUDE_RE = /주가|특징주|목표주가|증시|코스피|코스닥|상한가|하한가|시황|급등|급락|장중|etf|환율|stock|shares|股价|涨停|跌停/i;
 // 커뮤니티 글은 속보 후보에서 뺀다. 카테고리는 2026-12-08부터 '분야 / 주제' 형식('IT / 커뮤니티'), 옛 이름도 남겨 둔다.
 const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티', 'IT / 커뮤니티']);
@@ -96,6 +99,7 @@ export function classify(title) {
   if (EXCLUDE_RE.test(text)) return null;
   const marker = MARKER_RE.test(title);
   if (!marker && LEGAL_FOLLOWUP_RE.test(text)) return null;
+  if (!marker && POLICY_WARNING_RE.test(text)) return null;
   const strong = hasTerm(text, STRONG_TERMS);
   const topic = strong || hasTerm(text, TOPIC_TERMS);
   const incident = hasTerm(text, INCIDENT_TERMS);

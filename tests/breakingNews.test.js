@@ -129,3 +129,10 @@ test('pickBreaking: an old story re-collected late is not breaking (2026-12-08 M
   // 오래된 소식이라도 새로 [속보] 표시가 붙은 기사(새 진전)는 후보가 된다
   assert.ok(pickBreaking([...cluster, a('6', '[속보] 삼성전자, 美 냉각업체 모덱서스 인수 확정', '연합뉴스', 5, '2026-12-08T03:50:00Z')], { now }));
 });
+
+test('classify: 당국 주문·점검·위협 경고 기사는 속보가 아님 ([속보] 표시가 있으면 예외)', () => {
+  assert.equal(classify('해킹 위협 커진 보험 영업망…금감원, GA 보안 관리 고삐'), null);
+  assert.equal(classify('잇단 금융권 해킹에...금감원, 보험사·GA 보안 강화 주문'), null);
+  assert.ok(classify('[속보] 보험사 고객정보 해킹 유출 확인'));
+  assert.ok(classify('LG CNS 클라우드PC 해킹으로 접속 중단'));
+});
