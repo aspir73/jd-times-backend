@@ -70,17 +70,29 @@ export async function recordClick(env, articleId, ua) {
     .run();
 }
 
+// 메신저가 대화방 참여자 수만큼 같은 순간에 미리보기를 열어 클릭 수가 부풀려진다 (2026-12-10: 사내 메신저가 같은 초에 12번).
+// 같은 기사·같은 User-Agent가 REPEAT_SECONDS 안에 이어지면 1번으로 센다. 원본 행은 지우지 않고 집계할 때만 묶는다.
+const REPEAT_SECONDS = 10;
+const COLLAPSED_CLICKS = `WITH ordered AS (
+  SELECT article_id, clicked_at, is_bot,
+         LAG(clicked_at) OVER (PARTITION BY article_id, ua ORDER BY clicked_at, id) AS prev
+    FROM short_link_clicks WHERE clicked_at >= datetime('now', ?)
+), clicks AS (
+  SELECT article_id, clicked_at, is_bot FROM ordered
+   WHERE prev IS NULL OR CAST(strftime('%s', clicked_at) AS INTEGER) - CAST(strftime('%s', prev) AS INTEGER) > ${REPEAT_SECONDS}
+)`;
+
 /** 기사별 클릭 수 (최근 days일): 사람 클릭·봇 클릭·마지막 클릭. 사람 클릭 많은 순. */
 export async function getClickStats(env, { days = 7, limit = 50 } = {}) {
   const d = Math.min(Math.max(Number(days) || 7, 1), 90);
   const n = Math.min(Math.max(Number(limit) || 50, 1), 200);
   const { results } = await env.DB.prepare(
-    `SELECT c.article_id, a.title, a.source,
+    `${COLLAPSED_CLICKS}
+     SELECT c.article_id, a.title, a.source,
             SUM(CASE WHEN c.is_bot = 0 THEN 1 ELSE 0 END) AS human_clicks,
             SUM(CASE WHEN c.is_bot = 1 THEN 1 ELSE 0 END) AS bot_clicks,
             MAX(c.clicked_at) AS last_click
-       FROM short_link_clicks c LEFT JOIN archived_articles a ON a.article_id = c.article_id
-      WHERE c.clicked_at >= datetime('now', ?)
+       FROM clicks c LEFT JOIN archived_articles a ON a.article_id = c.article_id
       GROUP BY c.article_id
       ORDER BY human_clicks DESC, bot_clicks DESC
       LIMIT ?`
@@ -89,10 +101,11 @@ export async function getClickStats(env, { days = 7, limit = 50 } = {}) {
     .all();
   // 일별(KST) 클릭 수 — 대시보드 추이용
   const { results: daily } = await env.DB.prepare(
-    `SELECT date(clicked_at, '+9 hours') AS day,
+    `${COLLAPSED_CLICKS}
+     SELECT date(clicked_at, '+9 hours') AS day,
             SUM(CASE WHEN is_bot = 0 THEN 1 ELSE 0 END) AS human_clicks,
             SUM(CASE WHEN is_bot = 1 THEN 1 ELSE 0 END) AS bot_clicks
-       FROM short_link_clicks WHERE clicked_at >= datetime('now', ?)
+       FROM clicks
       GROUP BY day ORDER BY day`
   )
     .bind(`-${d} days`)

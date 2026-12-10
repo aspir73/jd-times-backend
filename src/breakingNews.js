@@ -97,6 +97,23 @@ export function sameEvent(a, b) {
   return (shared >= 2 && specific) || shared >= 4;
 }
 
+// 제목 맨 앞 낱말이 이런 일반어면 '회사 이름'으로 보지 않는다
+const NOT_COMPANY = new Set([
+  'ai', '클라우드', 'cloud', '데이터센터', '중국', '정부', '국내', '글로벌', '세계', '기업', '업계', '시장', '서비스', '플랫폼', '보안', '해킹',
+  '유출', '침해', '장애', '공격', '사고', '피해', '정보', '개인정보', '미국', '한국', '국가', '대규모', '사이버', '랜섬웨어', '해커', '외부',
+]);
+
+/**
+ * 같은 회사의 사고인지: 두 제목의 맨 앞 낱말(회사 이름)이 같고 둘 다 사고 기사.
+ * 매체마다 표현이 달라 sameEvent가 놓치는 경우 (2026-12-10: 삼성화재 외부접근 사건이 09:30·18:00 두 번 알림).
+ */
+export function sameCompanyIncident(a, b) {
+  const first = a?.[0];
+  if (!first || first !== b?.[0] || NOT_COMPANY.has(first)) return false;
+  return hasTerm(a.join(' '), INCIDENT_TERMS) && hasTerm(b.join(' '), INCIDENT_TERMS);
+}
+const COMPANY_REPEAT_MS = 24 * 3600 * 1000;
+
 /** 기사 한 건이 속보 후보인지와 점수 */
 export function classify(title) {
   const text = lower(title);
@@ -117,6 +134,42 @@ export function classify(title) {
 function isEventTitle(title) {
   const text = lower(title);
   return MARKER_RE.test(title) || hasTerm(text, INCIDENT_TERMS) || hasTerm(text, MAJOR_TERMS);
+}
+
+// 대표 기사(메시지로 복사할 1건) — 신뢰할 만한 매체 + 내용이 충실한 기사 (2026-12-10 사용자 요청)
+// 3 = 통신사·종합일간지·방송·주요 경제지, 2 = IT·보안 전문지·경제지, 그 밖 0
+const OUTLET_TIERS = [
+  [3, ['연합뉴스', '뉴시스', '뉴스1', '조선일보', '중앙일보', '동아일보', '한겨레', '경향신문', '한국일보', 'kbs', 'mbc', 'sbs', 'ytn', 'jtbc',
+    '매일경제', '한국경제', '조선비즈', 'reuters', 'associated press', 'ap news', 'bbc', 'cnbc', 'the verge', 'techcrunch']],
+  [2, ['전자신문', '디지털데일리', '지디넷', 'zdnet', '아이뉴스24', '블로터', '보안뉴스', '데일리시큐', '디지털타임스', '서울경제', '머니투데이',
+    '이데일리', '헤럴드경제', '아시아경제', '파이낸셜뉴스', '서울신문', '국민일보', '세계일보', 'wired', '9to5mac', 'the hacker news', 'dark reading', 'bloomberg', 'wsj']],
+];
+export function outletTier(source) {
+  const s = lower(source);
+  return OUTLET_TIERS.find(([, names]) => names.some((n) => s.includes(n)))?.[0] || 0;
+}
+
+/** 대표 기사 점수: 매체 신뢰도(최대 6) + 내용 충실도(요약 길이 최대 3, 숫자 0.5, 원문 링크 0.5) − 한 줄 속보(1) */
+function representativeScore(a) {
+  const title = String(a.title || '');
+  return (
+    outletTier(a.source) * 2 +
+    (Math.min(String(a.summary || '').trim().length, 200) / 200) * 3 +
+    (/\d/.test(title) ? 0.5 : 0) +
+    (/^https?:\/\/news\.google\.com\//.test(a.link || '') ? 0 : 0.5) -
+    (MARKER_RE.test(title) ? 1 : 0)
+  );
+}
+
+/** 같은 사건 기사들 중 대표 1건 (동점이면 앞에 있는 것) */
+export function pickRepresentative(articles) {
+  let best = null;
+  for (const a of articles || []) {
+    if (!a?.title || !a?.link) continue;
+    const score = representativeScore(a);
+    if (!best || score > best.score) best = { a, score };
+  }
+  return best && { articleId: best.a.articleId || null, title: best.a.title, link: best.a.link, source: best.a.source || '' };
 }
 
 /** 기사 시각 = 발행 시각과 수집 시각 중 이른 쪽 (구글 뉴스는 며칠 지난 기사를 늦게 주기도 함). 미래 발행 시각은 무시 */
@@ -183,6 +236,7 @@ export function pickBreaking(articles, { now = Date.now() } = {}) {
     outlets,
     score: Math.round(score * 10) / 10,
     related,
+    representative: pickRepresentative([article, ...cluster.filter((b) => b !== article)]),
     tokens: [...article.tokens],
   };
 }
@@ -198,6 +252,8 @@ export async function getBreaking(env, { now = Date.now() } = {}) {
   const cur = state?.current;
   if (!cur || now - (cur.lastSeenAt || cur.detectedAt) > SHOW_MS) return null;
   const { tokens, ...rest } = cur;
+  // 대표 기사 기능 전에 저장된 속보는 카드에 있는 기사들 중에서 고른다
+  rest.representative ||= pickRepresentative([rest, ...(rest.related || [])]);
   return rest;
 }
 
@@ -205,7 +261,7 @@ export async function getBreaking(env, { now = Date.now() } = {}) {
 async function loadRecentArticles(db) {
   const { results } = await db
     .prepare(
-      `SELECT article_id, title, COALESCE(original_link, link) AS link, source, category, pub_date, first_seen_at
+      `SELECT article_id, title, COALESCE(original_link, link) AS link, source, summary, category, pub_date, first_seen_at
          FROM archived_articles
         WHERE first_seen_at >= datetime('now', ?)
         ORDER BY first_seen_at DESC
@@ -218,6 +274,7 @@ async function loadRecentArticles(db) {
     title: r.title,
     link: r.link,
     source: r.source,
+    summary: r.summary,
     category: r.category,
     pubDate: r.pub_date,
     firstSeenMs: Date.parse(String(r.first_seen_at).replace(' ', 'T') + 'Z') || 0,
@@ -240,8 +297,15 @@ export async function detectBreaking(env, { now = Date.now(), extraArticles = []
   const tokens = new Set(found.tokens);
   const cur = state.current;
   const sameAsCurrent =
-    cur && now - (cur.lastSeenAt || cur.detectedAt) <= SHOW_MS && (cur.articleId === found.articleId || sameEvent(tokens, new Set(cur.tokens || [])));
-  const alreadyNotified = state.notified.some((n) => n.articleId === found.articleId || sameEvent(tokens, new Set(n.tokens || [])));
+    cur && now - (cur.lastSeenAt || cur.detectedAt) <= SHOW_MS && (cur.articleId === found.articleId ||
+      sameEvent(tokens, new Set(cur.tokens || [])) ||
+      sameCompanyIncident(found.tokens, cur.tokens));
+  const alreadyNotified = state.notified.some(
+    (n) =>
+      n.articleId === found.articleId ||
+      sameEvent(tokens, new Set(n.tokens || [])) ||
+      (now - n.at < COMPANY_REPEAT_MS && sameCompanyIncident(found.tokens, n.tokens))
+  );
 
   if (sameAsCurrent) {
     // 같은 사건이 계속 보도됨 → 카드만 갱신 (매체 수가 늘었으면 그 기사로), 알림은 다시 안 보냄.

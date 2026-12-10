@@ -114,7 +114,7 @@ test('클릭 기록: GET은 기록(봇 구분), HEAD·없는 기사는 기록 �
   const human = 'Mozilla/5.0 (iPhone) Safari/604.1';
   const mk = (method, ua) => new Request(`https://x.test/s/${ID.slice(0, 10)}`, { method, headers: { 'User-Agent': ua } });
   await handleShortLink(mk('GET', human), env, `/s/${ID.slice(0, 10)}`);
-  await handleShortLink(mk('GET', human), env, `/s/${ID.slice(0, 10)}`);
+  await handleShortLink(mk('GET', `${human} other-device`), env, `/s/${ID.slice(0, 10)}`);
   await handleShortLink(mk('GET', 'KakaoTalk-Scrap/1.0'), env, `/s/${ID.slice(0, 10)}`);
   await handleShortLink(mk('HEAD', human), env, `/s/${ID.slice(0, 10)}`);
   await handleShortLink(mk('GET', human), env, '/s/00000000ff');
@@ -124,4 +124,17 @@ test('클릭 기록: GET은 기록(봇 구분), HEAD·없는 기사는 기록 �
   assert.equal(stats.items[0].bot_clicks, 1);
   assert.deepEqual(stats.totals, { human: 2, bot: 1 });
   assert.equal(stats.daily.length, 1);
+});
+
+test('클릭 집계: 같은 기사·같은 브라우저의 10초 안 반복은 1번', async () => {
+  const { getClickStats } = await import('../src/shortLink.js');
+  const env = fakeEnv();
+  add(env, ID, 'https://o.com/a');
+  const ins = env.sqlite.prepare("INSERT INTO short_link_clicks (article_id, clicked_at, is_bot, ua) VALUES (?, datetime('now', ?), 0, ?)");
+  for (const sec of ['-100 seconds', '-100 seconds', '-98 seconds', '-95 seconds']) ins.run(ID, sec, 'KnoxTeams');
+  ins.run(ID, '-30 seconds', 'KnoxTeams'); // 한참 뒤 → 따로
+  ins.run(ID, '-100 seconds', 'Chrome'); // 다른 브라우저 → 따로
+  const stats = await getClickStats(env, { days: 1 });
+  assert.equal(stats.items[0].human_clicks, 3);
+  assert.equal(stats.totals.human, 3);
 });

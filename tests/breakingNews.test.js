@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { pickBreaking, classify, detectBreaking, getBreaking, titleTokens, sameEvent } from '../src/breakingNews.js';
+import { pickRepresentative, sameCompanyIncident, pickBreaking, classify, detectBreaking, getBreaking, titleTokens, sameEvent } from '../src/breakingNews.js';
 
 const NOW = Date.parse('2026-12-07T04:10:00Z');
 const art = (id, title, source, minutesAgo = 30, category = 'IT기술') => ({
@@ -155,4 +155,22 @@ test('classify: 해설·소문 기사는 속보가 아님, 회사 이름 없는 
   assert.equal(pickBreaking(small, { now }), null);
   const big = ['NHN페이코 해킹 570만명 개인정보 유출', 'NHN페이코 해킹 570만명 정보 유출 확인', 'NHN페이코 해킹, 570만명 정보 유출', 'NHN페이코 해킹 570만명 유출 사과'].map(mk);
   assert.ok(pickBreaking(big, { now }));
+});
+
+test('대표 기사: 믿을 만한 매체의 내용이 충실한 기사를 고른다', () => {
+  const rep = pickRepresentative([
+    { articleId: '1', title: '[속보] 삼성화재 외부 접근', link: 'https://a/1', source: '뉴시스' },
+    { articleId: '2', title: '삼성화재 업무시스템 외부 접근 정황 3건 확인', link: 'https://b/2', source: '연합뉴스', summary: '가'.repeat(200) },
+    { articleId: '3', title: '삼성화재 해킹 정황', link: 'https://c/3', source: '어느블로그', summary: '가'.repeat(300) },
+  ]);
+  assert.equal(rep.articleId, '2');
+  assert.equal(pickRepresentative([]), null);
+});
+
+test('같은 회사 사고: 표현이 달라도 회사 이름이 같으면 같은 사건', () => {
+  const a = [...titleTokens('[속보]삼성화재, 업무용 시스템에 외부 비정상 접근…"개인정보 유출 없어"')];
+  const b = [...titleTokens('삼성화재 “외부침해 정황 확인…정보유출 X”')];
+  assert.equal(sameCompanyIncident(a, b), true);
+  assert.equal(sameCompanyIncident(a, [...titleTokens('현대카드 해킹 개인정보 유출')]), false);
+  assert.equal(sameCompanyIncident([...titleTokens('해킹 사고 유출')], [...titleTokens('해킹 피해 확산')]), false);
 });

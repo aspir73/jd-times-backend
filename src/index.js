@@ -734,6 +734,16 @@ async function handleAdminAssignFeed(request, env, feedId) {
 }
 
 /** /api/admin/* 라우팅 (호출 전에 어드민 권한 확인됨) */
+/** 현재 속보 + 대표 기사의 짧은 링크 ID (보관 기사와 링크가 일치할 때만) */
+async function getBreakingWithShortId(env) {
+  const breaking = await getBreaking(env);
+  const rep = breaking?.representative;
+  if (!rep) return breaking;
+  const articleId = rep.articleId || (rep.link === breaking.link ? breaking.articleId : null);
+  const shortId = articleId ? (await shortIdsFor(env, [{ articleId, link: rep.link }])).get(articleId) : null;
+  return { ...breaking, representative: { ...rep, shortId: shortId || null } };
+}
+
 async function routeAdmin(request, env, ctx, admin, pathname) {
   const method = request.method;
 
@@ -772,7 +782,7 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
       } catch (err) {
         autoPick = { error: String(err?.message || err) };
       }
-      return json({ ...data, autoPick, breaking: await getBreaking(env).catch(() => null) });
+      return json({ ...data, autoPick, breaking: await getBreakingWithShortId(env).catch(() => null) });
     } catch (err) {
       if (err instanceof CeoReportError) {
         return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
@@ -788,7 +798,7 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
     return json(await setMemberVisible(env, memberFeedMatch[1], body?.visible !== false));
   }
   if (pathname === '/api/admin/breaking' && method === 'GET') {
-    return json({ breaking: await getBreaking(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
+    return json({ breaking: await getBreakingWithShortId(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
   }
   if (pathname === '/api/admin/push/subscribe' && method === 'POST') {
     const body = await readJson(request);
