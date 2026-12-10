@@ -8,14 +8,14 @@
  *       선정 결과는 구글 시트에만 있고 기사ID만 적혀 있어서 feed_id로 못 바로 이어 붙인다.
  *       필요하면 시트의 기사ID 목록을 받아서 archived_articles와 조인하는 2단계 스크립트로 확장할 것.
  */
-import { execFileSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 
 const run = (sql) => {
-  const raw = execFileSync(
-    'npx',
-    ['wrangler', 'd1', 'execute', 'jd-times-db', '--remote', '--json', '--command', sql],
-    { encoding: 'utf8', maxBuffer: 1024 * 1024 * 32 }
-  );
+  // 셸을 거쳐 실행해야 Windows에서도 npx를 찾는다(직접 실행하면 ENOENT). SQL은 한 줄로 만들고 큰따옴표로 감싼다(SQL 안에는 작은따옴표만 쓴다).
+  const raw = execSync(`npx wrangler d1 execute jd-times-db --remote --json --command "${sql.replace(/\s+/g, ' ').trim()}"`, {
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024 * 32,
+  });
   const jsonStart = raw.indexOf('[');
   const data = JSON.parse(raw.slice(jsonStart));
   return data[0].results;
