@@ -101,6 +101,7 @@ test('클릭 기록: GET은 기록(봇 구분), HEAD·없는 기사는 기록 �
   assert.equal(isBotUserAgent('facebookexternalhit/1.1'), true);
   assert.equal(isBotUserAgent('Slackbot-LinkExpanding 1.0'), true);
   assert.equal(isBotUserAgent(''), true);
+  assert.equal(isBotUserAgent('Dart/3.12 (dart:io)'), true);
   assert.equal(isBotUserAgent('Mozilla/5.0 (Linux; Android 14) KakaoTalk/10.0 NAVER(inapp)'), false);
 
   const env = fakeEnv();

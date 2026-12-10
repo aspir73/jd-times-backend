@@ -23,7 +23,7 @@ const STALE_HOURS = 12;
 const LOAD_HOURS = 24; // 이미 알려진 소식인지 보려고 최근 24시간 수집분을 읽는다
 const NOTIFIED_KEEP = 40;
 
-const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|\bbreaking(?:\s+news)?\b|突发|快讯/i;
+const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|^\s*breaking(?:\s+news)?\s*[:：|\-–—]|[[【(<]\s*breaking(?:\s+news)?\s*[\]】)>]|突发|快讯/i;
 
 // 업무 관련 키워드 — STRONG은 우리 회사·직접 경쟁사
 const STRONG_TERMS = ['삼성', 'samsung', '갤럭시', 'galaxy', 'lg', '스마트싱스', 'smartthings'];

@@ -130,6 +130,12 @@ test('pickBreaking: an old story re-collected late is not breaking (2026-12-08 M
   assert.ok(pickBreaking([...cluster, a('6', '[속보] 삼성전자, 美 냉각업체 모덱서스 인수 확정', '연합뉴스', 5, '2026-12-08T03:50:00Z')], { now }));
 });
 
+test('classify: 영어 breaking은 머리말일 때만 속보 표시', () => {
+  assert.equal(classify('Apple says EU stretched antitrust law ‘beyond breaking point’ in $2B Spotify case'), null);
+  assert.equal(classify('Breaking: Samsung to buy cooling firm').marker, true);
+  assert.equal(classify('[Breaking] Google cloud outage').marker, true);
+});
+
 test('classify: 당국 주문·점검·위협 경고 기사는 속보가 아님 ([속보] 표시가 있으면 예외)', () => {
   assert.equal(classify('해킹 위협 커진 보험 영업망…금감원, GA 보안 관리 고삐'), null);
   assert.equal(classify('잇단 금융권 해킹에...금감원, 보험사·GA 보안 강화 주문'), null);

@@ -55,7 +55,7 @@ export function pickTarget(row) {
 
 // 링크 미리보기·검색·모니터링 봇 (카톡·슬랙·페이스북·텔레그램 등은 메시지에 올라온 순간 주소를 한 번 연다)
 // 카톡·라인·네이버 앱 안의 브라우저는 사람 클릭이라 'kakaotalk'·'line'·'naver' 단독은 봇으로 보지 않는다 (미리보기는 kakaotalk-scrap·Yeti·LinkPreview 등)
-const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|kakaotalk-scrap|slack|telegram|whatsapp|discord|skype|yeti|daumoa|embedly|google-|apis-google|curl|wget|python|java\/|go-http|okhttp|node-fetch|axios|uptime|monitor|headless/i;
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|kakaotalk-scrap|slack|telegram|whatsapp|discord|skype|yeti|daumoa|embedly|google-|apis-google|curl|wget|python|java\/|go-http|okhttp|node-fetch|axios|uptime|monitor|headless|^dart\//i;
 
 /** 사람 클릭이 아닌 요청(미리보기 봇 등)이거나 User-Agent가 없으면 true */
 export function isBotUserAgent(ua) {
