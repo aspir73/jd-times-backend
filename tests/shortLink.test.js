@@ -10,6 +10,7 @@ function fakeEnv() {
   const prepare = (sql) => {
     const make = (params) => ({
       bind: (...p) => make(p),
+      run: async () => sqlite.prepare(sql).run(...params),
       all: async () => ({ results: sqlite.prepare(sql).all(...params).map((r) => ({ ...r })) }),
       first: async () => {
         const r = sqlite.prepare(sql).get(...params);
@@ -137,4 +138,26 @@ test('클릭 집계: 같은 기사·같은 브라우저의 10초 안 반복은 1
   const stats = await getClickStats(env, { days: 1 });
   assert.equal(stats.items[0].human_clicks, 3);
   assert.equal(stats.totals.human, 3);
+});
+
+test('rememberOriginalLink: 변환 전 구글 기사를 스크랩하면 원문을 적어 짧은 링크가 붙는다', async () => {
+  const { rememberOriginalLink } = await import('../src/shortLink.js');
+  const env = fakeEnv();
+  const id = 'abcdef0123'.padEnd(64, 'c');
+  const google = 'https://news.google.com/rss/articles/XYZ';
+  add(env, id, google);
+  const original = 'https://press.example.com/a/1';
+  assert.equal((await shortIdsFor(env, [{ articleId: id, link: original }])).size, 0);
+
+  // 요청한 링크가 보관 링크와 다르거나, 기사 아닌 주소면 쓰지 않는다
+  await rememberOriginalLink(env, { articleId: id, feedLink: 'https://news.google.com/rss/articles/OTHER', originalLink: original });
+  await rememberOriginalLink(env, { articleId: id, feedLink: google, originalLink: 'https://lh3.googleusercontent.com/abc=w16' });
+  assert.equal((await shortIdsFor(env, [{ articleId: id, link: original }])).size, 0);
+
+  await rememberOriginalLink(env, { articleId: id, feedLink: google, originalLink: original });
+  assert.equal((await shortIdsFor(env, [{ articleId: id, link: original }])).get(id), id.slice(0, 10));
+
+  // 이미 원문이 있으면 덮어쓰지 않는다
+  await rememberOriginalLink(env, { articleId: id, feedLink: google, originalLink: 'https://evil.example.com/' });
+  assert.equal((await shortIdsFor(env, [{ articleId: id, link: original }])).size, 1);
 });

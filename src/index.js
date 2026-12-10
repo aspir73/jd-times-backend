@@ -2,15 +2,15 @@ import { fetchArticlesForFeed, fetchOutletFeedsViaNas, isGoogleNewsFeed } from '
 import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N, scoreClusterHotness } from './grouping.js';
 import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
-import { decodeGoogleNewsUrl } from './utils/googleNewsDecoder.js';
+import { decodeGoogleNewsUrl, decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
-import { backfillOriginalLinks, dailyExportEndMs, sendDailyExport } from './dailyExport.js';
+import { backfillOriginalLinks, dailyExportEndMs, sendDailyExport, summaryUnlessTitle } from './dailyExport.js';
 import { CRON, planCronRun } from './cronPlan.js';
 import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
-import { getClickStats, handleShortLink, shortIdsFor } from './shortLink.js';
+import { getClickStats, handleShortLink, rememberOriginalLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
@@ -616,13 +616,23 @@ async function handleAddPick(request, env, user) {
 
   // 구글 뉴스 리다이렉트 링크면 원본 기사 URL로 디코딩 시도 (실패해도 조용히 원본 링크 유지)
   // 외신 제목은 한국어로 번역해서 저장 (메시지로 복사할 때 번역 제목이 나가도록). 링크 디코딩과 동시에 진행
-  const [resolvedLink, storedTitle] = await Promise.all([
-    decodeGoogleNewsUrl(link, env),
+  // NAS 릴레이는 원문 주소와 기사 설명을 함께 준다. 실패하면(구글 링크가 아닌 경우 포함) 기존 디코더로
+  const [decoded, storedTitle] = await Promise.all([
+    decodeGoogleNewsViaNasWithSummary(link, env),
     translateTitleIfForeign(env.AI, title),
   ]);
+  const resolvedLink = decoded?.url || (await decodeGoogleNewsUrl(link, env));
 
   const result = await addPick(env.DB, user.id, { ...body, title: storedTitle, link: resolvedLink });
-  return json(result, 201);
+  await rememberOriginalLink(env, {
+    articleId,
+    feedLink: link,
+    originalLink: resolvedLink,
+    summary: summaryUnlessTitle(decoded?.summary || '', title),
+  });
+  // 앱이 새로 불러오지 않고도 짧은 링크로 복사할 수 있게 저장된 값과 짧은 ID를 돌려준다
+  const shortId = (await shortIdsFor(env, [{ articleId, link: resolvedLink }])).get(articleId) || null;
+  return json({ ...result, title: storedTitle, link: resolvedLink, short_id: shortId }, 201);
 }
 
 /** DELETE /api/picks/:articleId */

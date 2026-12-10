@@ -179,6 +179,27 @@ export async function shortIdsFor(env, items, { maxIds = 360 } = {}) {
   return result;
 }
 
+/**
+ * 스크랩하면서 알아낸 원문 주소를 보관 기사에 적어 둔다 (2026-12-11).
+ * 예약 변환 전에 스크랩한 구글 뉴스 기사는 보관 기사에 원문 주소가 없어 스크랩 링크(원문)와 어긋나고, 짧은 링크가 붙지 않는다.
+ * 저장된 구글 링크가 요청한 링크와 같고 원문이 아직 비어 있을 때만 쓴다(최대 1행).
+ */
+export async function rememberOriginalLink(env, { articleId, feedLink, originalLink, summary = '' }) {
+  if (!env.DB || !articleId || !feedLink || originalLink === feedLink) return;
+  if (!/^https?:\/\//i.test(originalLink || '') || isJunkArticleUrl(originalLink)) return;
+  if (/^https?:\/\/([^/]*\.)?(news\.google\.com|googleusercontent\.com)\//i.test(originalLink)) return;
+  try {
+    await env.DB.prepare(
+      `UPDATE archived_articles SET original_link = ?, summary = COALESCE(NULLIF(?, ''), summary)
+        WHERE article_id = ? AND link = ? AND original_link IS NULL`
+    )
+      .bind(originalLink, summary, articleId, feedLink)
+      .run();
+  } catch (err) {
+    console.log('[short-link] 원문 주소 저장 실패:', String(err?.message || err));
+  }
+}
+
 /** 대시보드 회차들의 Top 10 항목에 shortId를 붙인다 (보관 기사와 링크가 일치하는 항목만). */
 export async function attachShortIds(env, runs) {
   if (!Array.isArray(runs)) return runs;
