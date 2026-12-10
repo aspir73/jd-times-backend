@@ -80,7 +80,9 @@ function doPost(e) {
           ]);
         });
         if (values.length) {
-          sheet.getRange(sheet.getLastRow() + 1, 1, values.length, ARTICLE_HEADERS.length)
+          const startRow = sheet.getLastRow() + 1;
+          growSheetIfNeeded_(sheet, startRow + values.length - 1);
+          sheet.getRange(startRow, 1, values.length, ARTICLE_HEADERS.length)
             .setNumberFormat('@') // 날짜·숫자 자동 변환 막기 (문자열 그대로 저장)
             .setValues(values);
           appended += values.length;
@@ -191,6 +193,16 @@ function getSpreadsheet_() {
   const ss = SpreadsheetApp.create(SPREADSHEET_NAME);
   props.setProperty('SPREADSHEET_ID', ss.getId());
   return ss;
+}
+
+/** 시트의 할당된 행(gridProperties.rowCount)이 lastNeededRow보다 적으면 늘려둔다.
+ * (2026-12-09: 월별 탭이 정확히 할당 행수에서 끊겨 수집분이 못 들어간 적이 있음 — getRange().setValues()는
+ * 할당 행을 넘는 범위를 주면 자동으로 늘지 않고 실패하므로, 쓰기 전에 직접 늘려준다.) */
+function growSheetIfNeeded_(sheet, lastNeededRow) {
+  const maxRows = sheet.getMaxRows();
+  if (lastNeededRow > maxRows) {
+    sheet.insertRowsAfter(maxRows, lastNeededRow - maxRows);
+  }
 }
 
 function ensureSheet_(ss, name, headers) {
