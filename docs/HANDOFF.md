@@ -145,7 +145,7 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 - Apps Script 수정분은 사용자가 직접 "새 버전으로 배포"해야 반영된다.
 
 ## 6. 변경 기록 (최근 것 위로)
-- 2026-12-11 (사용자 요청) 내 스크랩에서 자동(★)·직접 스크랩을 하루 한 목록으로 합쳐 자유롭게 순서 조정(피드별 묶음·우선순위 정렬 없앰, 프론트 `TodayNews.jsx` — push는 사용자 확인 대기). 새 회차 자동 스크랩은 오늘 칸 맨 위에 쌓음(`todayAutoPick.js`).
+- 2026-12-11 (사용자 요청) 내 스크랩에서 자동(★)·직접 스크랩을 하루 한 목록으로 합쳐 자유롭게 순서 조정(피드별 묶음·우선순위 정렬 없앰, 프론트 `TodayNews.jsx`, 커밋 4fbb4cf — Vercel 배포 완료). 새 회차 자동 스크랩은 오늘 칸 맨 위에 쌓음(`todayAutoPick.js`).
 - 2026-12-11 (사용자 요청) 직접 스크랩한 기사도 바로 짧은 링크로 복사: ① `POST /api/picks`가 `title·link·short_id`를 돌려주고 앱이 목록에 바로 반영(프론트 `app/page.js`, 커밋 61adc58 — 사용자 승인 후 push, Vercel 배포 완료) ② 예약 변환 전에 스크랩한 구글 뉴스 기사는 알아낸 원문·요약을 보관 기사에 저장(`rememberOriginalLink`)해 짧은 링크가 붙게 함.
 - 2026-12-10 (사용자 요청) 피드 주간 성적표 `npm run feed:score [-- 일수]`(`scripts/feed-score.mjs`, 판정 `feed-score-rules.mjs`): 구독 피드별 수집·Top10 선정(KV 자동 스크랩 이력 — 앱에서 대시보드를 연 날만)·직접 스크랩·링크 클릭 → 정리 후보/손볼 곳/알짜/유지/커뮤니티/시험 중(7일 미만). 읽기 전용. 첫 실행(12/10): 손볼 곳 = 빌딩·HVAC·냉각, 홈AI 경쟁사(영문). 대부분 피드가 아직 '시험 중'이라 12/14 이후 다시 보면 판단 가능.
 - 2026-12-10 (사용자 요청 — **적용 전 미리보기, 승인 대기**) 스마트홈 영문 피드 53(홈AI 경쟁사)+79(Smart home) 통합 검색어 후보: `when:1d ("Google Home" OR "Gemini for Home" OR "Alexa+" OR "Alexa agent" OR SmartThings OR ThinQ OR HomeKit OR HomeView OR "smart home platform" OR "Matter standard" OR "home AI") (AI OR Matter OR platform OR update OR partnership) -tablet -review -deal -deals -sale -discount -price -best -"how to" -"Black Friday" -"Cyber Monday" -"Prime Day" -stock -shares -ETF -"market size" -CAGR -site:tradingview.com` (hl=en-US). 시험 결과 44건(현재 두 피드 합 56건), 잡음 크게 감소. `intitle:` 묶음은 'Kirby Smart' 같은 무관 기사가 걸려 쓰지 않음.
