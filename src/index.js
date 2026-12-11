@@ -10,6 +10,15 @@ import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } fro
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
+import {
+  addEvent,
+  EventInputError,
+  getEventDetail,
+  getEventList,
+  getScheduleSignals,
+  syncEventFeeds,
+  updateEvent,
+} from './eventRadar.js';
 import { getClickStats, handleShortLink, rememberOriginalLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
@@ -775,6 +784,29 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
       throw err;
     }
   }
+  // 이벤트 레이더 (src/eventRadar.js): 일정표·이벤트별 기사 분석·새 일정 신호·일정 추가/수정
+  if (pathname === '/api/admin/events' && method === 'GET') {
+    return json(await getEventList(env, admin.id));
+  }
+  if (pathname === '/api/admin/events/signals' && method === 'GET') {
+    return json(await getScheduleSignals(env, admin.id));
+  }
+  const eventMatch = pathname.match(/^\/api\/admin\/events\/([a-z0-9-]+)$/);
+  if (eventMatch && method === 'GET') {
+    const detail = await getEventDetail(env, admin.id, eventMatch[1]);
+    return detail ? json(detail) : json({ error: 'EVENT_NOT_FOUND' }, 404);
+  }
+  if ((pathname === '/api/admin/events' && method === 'POST') || (eventMatch && method === 'PATCH')) {
+    const body = await readJson(request);
+    if (!body) return json({ error: 'INVALID_JSON_BODY' }, 400);
+    try {
+      const saved = eventMatch ? await updateEvent(env, eventMatch[1], body) : await addEvent(env, body);
+      return saved ? json({ event: saved }, eventMatch ? 200 : 201) : json({ error: 'EVENT_NOT_FOUND' }, 404);
+    } catch (err) {
+      if (err instanceof EventInputError) return json({ error: err.message }, 400);
+      throw err;
+    }
+  }
   // 짧은 링크 클릭 수 (기사별, 사람/봇 구분): ?days=7&limit=50
   if (pathname === '/api/admin/short-link-stats' && method === 'GET') {
     const url = new URL(request.url);
@@ -878,7 +910,17 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
 
 /** Cron 트리거: 구독자가 있는 모든 피드를 강제 수집해서 아카이브에 반영 (사람이 앱을 안 열어도 실행됨) */
 async function runScheduledArchive(env, { writeCache = false } = {}) {
-  const feeds = await getSubscribedFeeds(env.DB);
+  // 이벤트 자동 피드를 일정에 맞춰 만들거나 검색어를 바꾼다. 실패해도 보통 수집은 계속한다
+  let activeEventFeedIds = new Set();
+  try {
+    const r = await syncEventFeeds(env, await getFeedOwnerId(env.DB));
+    activeEventFeedIds = r.activeFeedIds;
+    if (r.created.length || r.updated.length) console.log('[cron] 이벤트 피드:', JSON.stringify({ created: r.created, updated: r.updated }));
+  } catch (err) {
+    console.log('[cron] 이벤트 피드 갱신 실패(무시):', String(err?.message || err));
+  }
+  // 기간이 지난 이벤트 피드는 수집하지 않는다 (구독·기사는 그대로 둠)
+  const feeds = (await getSubscribedFeeds(env.DB)).filter((f) => f.type !== 'EVENT' || activeEventFeedIds.has(f.id));
   if (feeds.length === 0) return;
 
   // 구글 뉴스 피드는 하나씩(NAS 릴레이 /rss), 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 NAS 릴레이 /rss-batch로 묶어서 받는다.
