@@ -267,7 +267,7 @@ export function buildSystemStatus({ now, feeds, archive, decode, hourly, dbBytes
     kv: { level: kvLevel, label: 'KV', sub: 'RSS 캐시 · 설정', metrics: [['읽기 지연', latency.kv.ok ? `${latency.kv.ms}ms` : '실패'], ['쓰기', usage.measured ? `${usage.kvWrites}/${FREE_LIMITS.kvWritesPerDay}` : '미실측']] },
     nas: { level: nasLevel, label: 'NAS 릴레이', sub: '터널 · 링크 변환', metrics: [['응답', nasNote || '—'], ['변환 대기', String(decode.pending)], ['NAS 피드 실패', String(nasFeedFail)]] },
     google: { level: googleLevel, label: '구글 뉴스 · 언론사', sub: 'RSS 원천', metrics: [['구글 피드', `${googleFeeds.length - googleFail}/${googleFeeds.length} 정상`], ['전체 실패', String(failing.length)]] },
-    sheets: { level: 'unknown', label: 'Apps Script · 시트', sub: '내보내기·대시보드', metrics: [['내보내기', '06:30 · 11:00 · 16:00']], note: '시트 쪽 상태는 직접 읽지 않습니다' },
+    sheets: { level: 'unknown', label: 'Apps Script · 시트', sub: '내보내기·대시보드', metrics: [['내보내기', '06:30·11·16시']], note: '시트는 직접 확인' },
     users: { level: 'ok', label: '사용자', sub: '폰 · PC', metrics: [] },
   };
 
