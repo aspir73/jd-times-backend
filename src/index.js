@@ -4,6 +4,7 @@ import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
 import { decodeGoogleNewsUrl, decodeGoogleNewsViaNasWithSummary } from './utils/googleNewsDecoder.js';
 import { computeEmbeddings } from './utils/embeddings.js';
+import { getSystemStatus } from './systemStatus.js';
 import { backfillOriginalLinks, dailyExportEndMs, sendDailyExport, summaryUnlessTitle } from './dailyExport.js';
 import { CRON, planCronRun } from './cronPlan.js';
 import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
@@ -769,6 +770,10 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
   // 07시 시트 내보내기를 지금 바로 한 번 실행 (Apps Script 연결 확인용) — 지난 24시간 수집분
   if (pathname === '/api/admin/export-sheet' && method === 'POST') {
     return json(await sendDailyExport(env));
+  }
+  // 시스템 현황 대시보드 (Vercel·Worker·D1·KV·NAS 상태, 무료 한도 사용량, 에러) — src/systemStatus.js
+  if (pathname === '/api/admin/system-status' && method === 'GET') {
+    return json(await getSystemStatus(env, { force: new URL(request.url).searchParams.get('force') === 'true' }));
   }
   // CEO Report 화면: 구글 시트 "CEO 보고" 탭 (최근 days개 보고일, 기본 7)
   if (pathname === '/api/admin/ceo-report' && method === 'GET') {
