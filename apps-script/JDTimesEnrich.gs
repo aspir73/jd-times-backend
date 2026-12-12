@@ -17,6 +17,11 @@
  *    후보 기사 = 1차 예외(비IT, 전략 주제 '제외', 기사 유형 홍보·주가·커뮤니티·의견)가 아니고,
  *    자사 관련도 1 이상이거나 경쟁사(애플, 구글, 메타, 아마존, 클로드, 오픈AI, 제미나이, 화웨이, 샤오미, 아카라 등)가 나오는 기사.
  *  - 영어·중국어 등 외국어 기사는 한국어로 번역해서 한 줄·3줄 요약을 쓴다.
+ *  - (12-13) 한 실행의 원문 한도(MAX_BODY_PER_RUN)를 다 쓰면 새 행으로 넘어가지 않고 다음 실행에서 이어 간다.
+ *    새 행을 다 처리한 뒤 시간·한도가 남으면 '원문 읽기 보충'으로, 원문을 못 연 채 지나간 최근 48시간 후보 기사의
+ *    원문을 열어 U·V만 채운다(K~T는 그대로). 끄려면 스크립트 속성 ENRICH_BACKFILL=off.
+ *  - (12-13) 사건 키가 날짜만 다른 최근 키(7일 이내)와 같으면 그 키로 맞추고, 대상 기업(M)은 제목·요약에 근거 없는
+ *    경쟁사를 빼고 제목에 삼성전자가 나오면 자사를 넣는다(원문을 읽은 행은 경쟁사를 빼지 않음).
  *
  * 무료 등급(결제 수단 연결 없음) 운영
  *  - 요청 사이 간격을 분당 한도(GEMINI_RPM)에 맞추고, 하루 요청 수를 스크립트 속성에 세어
@@ -66,6 +71,11 @@ const ENRICH = {
   BODY_MIN_REL: 2,          // 요약이 멀쩡해도 자사 관련도가 이 값 이상이면 원문을 열어 3줄 요약을 쓴다
   BODY_CHARS: 4000,         // Gemini에 보내는 본문 최대 글자 수
   RECENT_KEYS: 100,         // 같은 사건 판단용으로 함께 보내는 최근 사건 키 수
+  BACKFILL_HOURS: 48,       // 원문 읽기 보충: 수집일시(A)가 이 시간 안인 행만 다시 본다
+  BACKFILL_SCAN_ROWS: 2000, // 원문 읽기 보충: 탭 끝에서 거꾸로 훑는 최대 행 수
+  KEY_MERGE_DAYS: 7,        // 날짜만 다른 같은 사건 키를 하나로 맞추는 기간(일)
+  // 대상 기업(M)에 자사를 넣는 기준: 제목에 삼성전자 자체가 나올 때만 (삼성물산·삼성화재 같은 계열사는 빼고)
+  OWN_TITLE: /삼성전자|갤럭시|스마트싱스|비스포크|삼성(?!\s?(물산|화재|생명|SDS|SDI|바이오|증권|카드|중공업|전기|E&A|엔지니어링|웰스토리|자산운용|서울병원|병원|라이온즈|문화재단|동|역|디스플레이|메디슨|하만|전자\s?(서비스|판매)|글로벌리서치|벤처투자|경제연구소|금융))|(?<![A-Za-z])(Samsung Electronics|Galaxy|SmartThings|Bespoke)(?![A-Za-z])|(?<![A-Za-z])Samsung(?!\s?(SDS|SDI|Biologics|Bioepis|C&T|Heavy|Life|Fire|Securities|Card|Display|Electro-Mechanics|E&A|Medison|Engineering))(?![A-Za-z])/,
   THEMES: ['홈 AI·스마트홈', '홈 디바이스·로봇·웨어러블', '주거·에너지·케어', 'AI 모델·에이전트', '클라우드·인프라·반도체', '보안·프라이버시', '업계·시장 일반', '제외'],
   SIGNALS: ['제품·솔루션 공개', '기술·표준', '제휴·인수·투자', '사업 전략·조직', '시장 지표·실적', '규제·정책', '보안 침해·사고', '기타'],
   STAGES: ['예고·루머', '발표', '출시', '출시 후 반응', '해당 없음'],
@@ -145,6 +155,11 @@ function enrichRun() {
         const sheet = ss.getSheetByName(tab);
         if (sheet && Date.now() - started < ENRICH.MAX_RUN_MS) enrichTab_(sheet, props, started, stats, quota);
       });
+      // 새 행을 다 처리했고 시간·원문 한도가 남으면, 원문을 못 연 채 지나간 후보 기사의 원문을 보충해서 읽는다
+      [thisTab, prevTab].forEach(function (tab) {
+        const sheet = ss.getSheetByName(tab);
+        if (sheet && Date.now() - started < ENRICH.MAX_RUN_MS) backfillBodies_(sheet, props, started, stats, quota);
+      });
     } catch (err) {
       if (!(err instanceof QuotaStop_)) throw err;
       stats.stopped = err.message;
@@ -174,11 +189,15 @@ function enrichTab_(sheet, props, started, stats, quota) {
   const recent = loadRecentKeys_(sheet, next);
   const model = props.getProperty('GEMINI_MODEL') || ENRICH.DEFAULT_MODEL;
   const apiKey = props.getProperty('GEMINI_API_KEY');
-  let bodyBudget = ENRICH.MAX_BODY_PER_RUN;
+  let bodyBudget = Math.max(0, ENRICH.MAX_BODY_PER_RUN - stats.opened); // 한 실행 전체(두 탭 합계) 한도
   const matchRivals = buildRivalMatcher_(props);
   const matchOwn = buildMatcher_(ENRICH.OWN);
 
   while (next <= lastRow && Date.now() - started < ENRICH.MAX_RUN_MS) {
+    // 이번 실행의 원문 한도를 다 썼으면 새 행으로 넘어가지 않는다. 그대로 가면 뒤 행들은 원문 없이(U='안 엶') 처리되고
+    // 다시 돌지 않아 3줄 요약을 영영 못 받는다. 다음 실행(10분 뒤)에서 새 한도로 이어서 처리한다.
+    // 하루 한도 때문에 원문을 못 여는 상황이면 1단계는 계속 진행하고, 원문은 한도가 풀린 뒤 보충(backfillBodies_)에 맡긴다.
+    if (bodyBudget <= 0 && quota.canSpendOnBodies()) { stats.deferred = (stats.deferred || 0) + (lastRow - next + 1); break; }
     const count = Math.min(ENRICH.BATCH_ROWS, lastRow - next + 1);
     const rows = sheet.getRange(next, 1, count, 11).getDisplayValues(); // A~K
     const nowStr = Utilities.formatDate(new Date(), ENRICH.TZ, 'yyyy-MM-dd HH:mm');
@@ -249,8 +268,9 @@ function enrichTab_(sheet, props, started, stats, quota) {
         const id = rows[i][9]; const a = res[id];
         stats.it++;
         if (!a) { out[i] = blankOut_(nowStr, { STATUS: '오류' }); stats.errors++; return; }
-        const key = String(a.event_key || '').slice(0, 60);
+        const key = mergeKeyDate_(String(a.event_key || '').slice(0, 60), recent);
         out[i] = resultOut_(nowStr, a, key, status[id] || '안 엶', (cand(id) && status[id] === '읽음') ? formatBullets_(a.bullets) : '');
+        out[i][ENRICH.COL.COMP] = fixCompanies_(out[i][ENRICH.COL.COMP], out[i][ENRICH.COL.THEME], rows[i], status[id] === '읽음', matchRivals);
         if (out[i][ENRICH.COL.BULLETS]) stats.bullets = (stats.bullets || 0) + 1;
         if (key) recent.unshift({ key: key, line: out[i][ENRICH.COL.ONE] });
       });
@@ -263,6 +283,134 @@ function enrichTab_(sheet, props, started, stats, quota) {
     props.deleteProperty('ENRICH_FAIL_' + tab);
     if (quotaStop) throw quotaStop;
   }
+}
+
+/**
+ * 원문 읽기 보충 (2026-12-13 추가). 이미 처리된 행 중 원문을 열지 못한 후보 기사(U='안 엶', V 비어 있음)만 골라
+ * 원문을 열고 2단계로 다시 물어 U(원문 상태)와 V(3줄 요약) 두 칸만 채운다. K~T와 A~J는 건드리지 않는다.
+ * 새 행이 남아 있으면(포인터가 끝에 닿지 않았으면) 하지 않는다. 스크립트 속성 ENRICH_BACKFILL=off 로 끈다.
+ */
+function backfillBodies_(sheet, props, started, stats, quota) {
+  if (String(props.getProperty('ENRICH_BACKFILL') || '').toLowerCase() === 'off') return;
+  const tab = sheet.getName();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+  const next = Number(props.getProperty('ENRICH_NEXT_ROW_' + tab) || 0);
+  if (!next || next <= lastRow) return; // 새 행 처리가 먼저
+  let budget = ENRICH.MAX_BODY_PER_RUN - stats.opened;
+  if (budget <= 0 || !quota.canSpendOnBodies()) return;
+
+  const from = Math.max(2, lastRow - ENRICH.BACKFILL_SCAN_ROWS + 1);
+  const v = sheet.getRange(from, 1, lastRow - from + 1, 10 + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+  const since = Utilities.formatDate(new Date(Date.now() - ENRICH.BACKFILL_HOURS * 3600 * 1000), ENRICH.TZ, 'yyyy-MM-dd HH:mm');
+  const matchRivals = buildRivalMatcher_(props);
+  const matchOwn = buildMatcher_(ENRICH.OWN);
+  const picks = pickBackfillRows_(v, since, matchRivals, matchOwn).slice(0, budget);
+  if (!picks.length) return;
+
+  const recent = loadRecentKeys_(sheet, lastRow + 1);
+  const model = props.getProperty('GEMINI_MODEL') || ENRICH.DEFAULT_MODEL;
+  const apiKey = props.getProperty('GEMINI_API_KEY');
+  for (let s = 0; s < picks.length && Date.now() - started < ENRICH.MAX_RUN_MS; s += ENRICH.BODY_BATCH) {
+    if (!quota.canSpendOnBodies()) break;
+    const chunk = picks.slice(s, s + ENRICH.BODY_BATCH);
+    const pages = fetchBodies_(chunk.map(function (i) { return v[i][6]; }));
+    stats.opened += chunk.length;
+    const result = {}; const withBody = []; const itemOf = {};
+    chunk.forEach(function (i, k) {
+      const it = toItem_(v[i], matchRivals, matchOwn); itemOf[it.id] = it;
+      if (pages[k]) withBody.push(Object.assign({}, it, { body: pages[k] }));
+      else result[it.id] = ['실패', ''];
+    });
+    if (withBody.length) {
+      let res2 = {};
+      try {
+        res2 = askGemini_(apiKey, model, stage2Prompt_(withBody, recent, matchRivals.names), withBody.length, true, quota);
+      } catch (err) {
+        if (err instanceof QuotaStop_) throw err; // 아무것도 쓰지 않았으니 다음에 같은 행을 다시 고른다
+        Logger.log(tab + ' 원문 보충 실패: ' + err);
+      }
+      withBody.forEach(function (it) {
+        const a = res2[it.id];
+        if (!a) { result[it.id] = ['실패', '']; return; } // 다시 고르지 않게 실패로 둔다
+        if (a.paywall) { result[it.id] = ['유료', '']; stats.paywall++; return; }
+        stats.read++;
+        result[it.id] = ['읽음', isCandidate_(a, itemOf[it.id], matchRivals, matchOwn) ? formatBullets_(a.bullets) : ''];
+      });
+    }
+    chunk.forEach(function (i) {
+      const row = from + i; const id = v[i][9]; const r = result[id];
+      if (!r) return;
+      // 쓰기 직전에 기사ID와 U·V를 다시 읽어, 행이 바뀌었거나 그사이 채워졌으면 건너뛴다
+      const now = sheet.getRange(row, 10, 1, 13).getDisplayValues()[0]; // J~V
+      if (String(now[0]) !== String(id) || now[11] !== '안 엶' || now[12]) return;
+      sheet.getRange(row, ENRICH.FIRST_COL + ENRICH.COL.STATUS, 1, 2).setNumberFormat('@').setValues([r]);
+      stats.backfilled = (stats.backfilled || 0) + 1;
+      if (r[1]) stats.bullets = (stats.bullets || 0) + 1;
+      if (r[0] === '실패') stats.failed++;
+    });
+  }
+}
+
+/** 보충 대상 행의 인덱스(v 안의 위치)를 자사 관련도 높은 순 → 경쟁사·자사가 나오는 순 → 최신 순으로 돌려준다 */
+function pickBackfillRows_(v, since, matchRivals, matchOwn) {
+  const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
+  const picks = [];
+  v.forEach(function (r, i) {
+    if (!r[C] || r[C + ENRICH.COL.STATUS] !== '안 엶' || r[C + ENRICH.COL.BULLETS]) return;
+    if (String(r[0]) < since || !r[9]) return;
+    const a = { theme: r[C + ENRICH.COL.THEME], type: r[C + ENRICH.COL.TYPE], relevance: Number(r[C + ENRICH.COL.REL]) || 0,
+      companies: r[C + ENRICH.COL.COMP], one_line: r[C + ENRICH.COL.ONE] };
+    const item = toItem_(r, matchRivals, matchOwn);
+    if (!isCandidate_(a, item, matchRivals, matchOwn) || !canFetchBody_(r)) return;
+    if (!(needsBody_(r) || a.relevance >= ENRICH.BODY_MIN_REL)) return;
+    picks.push({ i: i, rel: a.relevance, hit: (item.rivals || item.own) ? 1 : 0 });
+  });
+  picks.sort(function (x, y) { return y.rel - x.rel || y.hit - x.hit || y.i - x.i; });
+  return picks.map(function (p) { return p.i; });
+}
+
+/**
+ * 사건 키가 날짜(-YYMMDD)만 다르고 앞부분(주체-사건)이 같은 최근 키가 있으면 그 키를 쓴다 (2026-12-13 추가).
+ * 같은 사건의 다음 날 후속 보도가 날짜만 바뀐 새 키로 갈라지는 것을 막는다. 여러 개면 가장 이른 날짜(첫 보도) 키.
+ */
+function mergeKeyDate_(key, recent) {
+  const m = /^(.+)-(\d{6})$/.exec(key || '');
+  if (!m) return key;
+  const base = m[1].replace(/\s+/g, '').toLowerCase();
+  const day = yymmddToDay_(m[2]);
+  let best = null, bestDay = Infinity;
+  (recent || []).forEach(function (r) {
+    const k = /^(.+)-(\d{6})$/.exec(r.key || '');
+    if (!k || k[1].replace(/\s+/g, '').toLowerCase() !== base) return;
+    const d = yymmddToDay_(k[2]);
+    if (isNaN(d) || isNaN(day) || Math.abs(d - day) > ENRICH.KEY_MERGE_DAYS) return;
+    if (d < bestDay) { best = r.key; bestDay = d; }
+  });
+  return best || key;
+}
+function yymmddToDay_(s) {
+  const y = 2000 + Number(s.slice(0, 2)), mo = Number(s.slice(2, 4)), d = Number(s.slice(4, 6));
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return NaN;
+  return Math.floor(Date.UTC(y, mo - 1, d) / 86400000);
+}
+
+/**
+ * 대상 기업(M) 다듬기 (2026-12-13 추가).
+ *  - 원문을 읽지 않은 행에서, 제목·기존 요약 어디에도 별칭이 없는 경쟁사 이름은 뺀다 (목록에서 끌어온 오표기 방지).
+ *  - 제목에 삼성전자 자체가 나오면 자사(삼성전자)를 앞에 넣는다 (관련도 3인데 M에 자사가 빠지는 문제).
+ *  - 제외·비IT 행은 건드리지 않는다(빈 칸 유지).
+ */
+function fixCompanies_(comp, theme, r, bodyRead, matchRivals) {
+  if (!theme || theme === '제외' || theme === '비IT') return comp;
+  const text = String(r[5] || '') + ' ' + String(r[8] || '');
+  let list = String(comp || '').split(/\s*,\s*/).filter(Boolean);
+  if (!bodyRead) {
+    const hits = matchRivals(text);
+    list = list.filter(function (c) { return matchRivals.names.indexOf(c) < 0 || hits.indexOf(c) >= 0; });
+  }
+  if (ENRICH.OWN_TITLE.test(String(r[5] || '')) && list.indexOf(ENRICH.OWN_NAME) < 0) list.unshift(ENRICH.OWN_NAME);
+  return list.join(', ').slice(0, 40);
 }
 
 /** 시작 시점 이후 첫 행. 수집일시(A)는 'YYYY-MM-DD HH:mm' 문자열 */
