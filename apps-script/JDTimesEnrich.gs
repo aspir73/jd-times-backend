@@ -8,7 +8,7 @@
  *
  * 처리 방식
  *  - 날짜가 아니라 "아직 처리 안 된 행"(포인터 다음 행부터) 기준. 처리한 행은 K에 시각이 들어가 다시 돌지 않는다.
- *  - 비IT 행(옛 카테고리가 IT·외신으로 시작하지 않는 행)은 API 없이 N(전략 주제)='비IT'만 쓴다. (Gemini가 무관하다고 본 IT 행은 '제외')
+ *  - 비IT 행(옛 카테고리가 IT·외신·이벤트 레이더로 시작하지 않는 행)은 API 없이 N(전략 주제)='비IT'만 쓴다. (Gemini가 무관하다고 본 IT 행은 '제외')
  *  - IT 행은 1단계로 제목+기존 요약만 보고 25건씩 묶어 Gemini에 한 번에 묻는다(JSON 출력).
  *  - 그중 요약이 비었거나 잘렸거나, 자사 관련도가 2 이상인 후보 기사만 2단계로 원문을 열어(fetchAll로 동시에) 다시 묻는다.
  *  - 한 번 실행은 4분 30초 안에 끝내고, 10분마다 도는 시간 트리거가 이어서 처리한다.
@@ -105,7 +105,7 @@ const ENRICH = {
     '네이버: Naver, 네이버, 하이퍼클로바, HyperCLOVA, 네이버 버드',
     '피클: re:Pickle(?= ?(AI|agent|에이전트))|피클 ?(AI|에이전트)',
   ].join('\n'),
-  OLD_IT_CATEGORIES: /^(IT|외신 )/,
+  OLD_IT_CATEGORIES: /^(IT|외신 |이벤트 레이더)/, // 이벤트 레이더(CES 2027 등 행사 피드)도 센싱 대상 — 12-13 전에는 빠져서 '비IT'로 처리됐다
   COMMUNITY_FEEDS: /클리앙|GeekNews|요즘IT/,
   NO_FETCH_HOSTS: /(^|\.)(clien\.net|news\.hada\.io|news\.google\.com|googleusercontent\.com)$/,
 };
@@ -123,6 +123,60 @@ function enrichSetup() {
     .forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('enrichRun').timeBased().everyMinutes(10).create();
   Logger.log('시작 시점: ' + props.getProperty('ENRICH_START_FROM') + ' / 10분 트리거 생성');
+}
+
+/**
+ * 12-13 전에 '비IT'로 잘못 처리된 이벤트 레이더 행을 찾아 다시 처리하게 만든다.
+ *  1) enrichRedoEventRadarPreview — 대상 행 수와 예시만 로그에 남기고 아무것도 바꾸지 않는다. 먼저 실행해서 확인한다.
+ *  2) enrichRedoEventRadar — 대상 행의 K~V(처리시각~3줄 요약)만 비우고 포인터를 되돌린다. 다음 10분 트리거가 새 행처럼 다시 분류한다.
+ * 대상 = 카테고리가 '이벤트 레이더'로 시작 + 전략 주제가 '비IT' + L열·U열·V열이 비어 있는 행 (ENRICH_START_FROM 이후 수집분).
+ * 다른 열(A~J)과 다른 행은 건드리지 않는다. 한 번 다시 처리한 행은 대상이 아니므로 여러 번 실행해도 안전하다.
+ */
+function enrichRedoEventRadarPreview() { redoEventRadar_(false); }
+function enrichRedoEventRadar() { redoEventRadar_(true); }
+
+function redoEventRadar_(apply) {
+  const props = PropertiesService.getScriptProperties();
+  if (apply && Number(props.getProperty('ENRICH_BUSY_UNTIL') || 0) > Date.now()) {
+    throw new Error('보강이 지금 실행 중입니다. 몇 분 뒤에 다시 실행해 주세요.');
+  }
+  const ss = SpreadsheetApp.openById(props.getProperty('SHEET_ID'));
+  const startFrom = props.getProperty('ENRICH_START_FROM') || '';
+  const now = new Date();
+  const thisTab = Utilities.formatDate(now, ENRICH.TZ, 'yyyy-MM');
+  const prev = new Date(now.getTime()); prev.setDate(1); prev.setDate(0);
+  const prevTab = Utilities.formatDate(prev, ENRICH.TZ, 'yyyy-MM');
+  let total = 0;
+  [prevTab, thisTab].forEach(function (tab) {
+    const sheet = ss.getSheetByName(tab);
+    if (!sheet) return;
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return;
+    const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
+    const v = sheet.getRange(2, 1, lastRow - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+    const rows = [];
+    v.forEach(function (r, i) {
+      if (/^이벤트 레이더/.test(String(r[3] || '')) && r[C] && r[C + ENRICH.COL.THEME] === '비IT'
+        && !r[C + ENRICH.COL.ONE] && !r[C + ENRICH.COL.STATUS] && !r[C + ENRICH.COL.BULLETS]
+        && String(r[0]) >= startFrom) rows.push(i + 2);
+    });
+    if (!rows.length) { Logger.log(tab + ': 다시 처리할 이벤트 레이더 행이 없습니다.'); return; }
+    total += rows.length;
+    Logger.log(tab + ': 대상 ' + rows.length + '행 (' + rows[0] + '~' + rows[rows.length - 1] + '행). 예: ' + v[rows[0] - 2][5]);
+    if (!apply) return;
+    // 이어지는 행끼리 묶어서 K~V만 비운다
+    let i = 0;
+    while (i < rows.length) {
+      let j = i;
+      while (j + 1 < rows.length && rows[j + 1] === rows[j] + 1) j++;
+      sheet.getRange(rows[i], ENRICH.FIRST_COL, j - i + 1, ENRICH.HEADERS.length).clearContent();
+      i = j + 1;
+    }
+    const pointerKey = 'ENRICH_NEXT_ROW_' + tab;
+    const cur = Number(props.getProperty(pointerKey) || 0);
+    if (cur && rows[0] < cur) props.setProperty(pointerKey, String(rows[0]));
+  });
+  Logger.log(apply ? '비웠습니다: 총 ' + total + '행. 다음 트리거(10분 안)부터 다시 분류합니다.' : '미리보기: 총 ' + total + '행이 대상입니다. 바뀐 것은 없습니다.');
 }
 
 /** 트리거를 지우고 멈춤 */
