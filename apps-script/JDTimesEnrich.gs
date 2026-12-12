@@ -20,6 +20,7 @@
  * 무료 등급(결제 수단 연결 없음) 운영
  *  - 요청 사이 간격을 분당 한도(GEMINI_RPM)에 맞추고, 하루 요청 수를 스크립트 속성에 세어
  *    한도(GEMINI_RPD)에 닿으면 그날은 멈춘다. 하루 한도는 태평양 시간 자정에 초기화된다.
+ *  - 500·502·503·504(서버 혼잡·일시 오류)는 실패 횟수에 넣지 않고 그 실행만 멈춘 뒤 다음 트리거에서 같은 행부터 다시 시도한다.
  *  - 429(한도 초과)를 받으면 재시도하지 않고 바로 멈춘다. 분당 한도면 다음 트리거에서,
  *    하루 한도면 태평양 시간 자정 뒤에 이어서 처리한다. 결제 수단이 없으면 요금은 나가지 않는다.
  *  - 기사를 25건씩 묶어 한 번에 묻고, 하루 요청의 30%는 1단계(전체 분류)용으로 남겨 둔다.
@@ -503,6 +504,10 @@ function askGemini_(apiKey, model, prompt, n, withPaywall, quota) {
     // 무료 등급 한도 초과: 재시도하지 않고 멈춘다. 하루 한도면 태평양 시간 자정까지 쉰다
     const msg = res.getContentText();
     throw new QuotaStop_('Gemini 429', /per ?day|PerDay|daily/i.test(msg));
+  }
+  if (code === 500 || code === 502 || code === 503 || code === 504) {
+    // 서버 혼잡·일시 오류: 실패 횟수에 넣지 않고 이번 실행만 멈춘다. 다음 트리거에서 같은 묶음부터 다시 시도
+    throw new QuotaStop_('Gemini ' + code + ' (일시 오류, 다음 실행에서 재시도)', false);
   }
   if (code !== 200) throw new Error('Gemini ' + code + ': ' + res.getContentText().slice(0, 300));
   const json = JSON.parse(res.getContentText());
