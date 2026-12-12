@@ -89,7 +89,7 @@ const ENRICH = {
     'LG전자: LG전자, 엘지전자, LG Electronics, ThinQ, 씽큐, LG Display',
     '딥시크: DeepSeek, 딥시크, 深度求索',
     '알리바바: Alibaba, 알리바바, 阿里巴巴, Qwen, 큐웬, 通义',
-    '문샷AI: Moonshot, 문샷, Kimi, 키미, 月之暗面',
+    '문샷AI: Moonshot, 문샷AI, Moonshot AI, Kimi, 키미, 月之暗面',
     '지푸AI: Zhipu, 지푸, Z.ai, GLM, 智谱',
     '미니맥스: MiniMax, 미니맥스, 미내맥스, 稀宇',
     '네이버: Naver, 네이버, 하이퍼클로바, HyperCLOVA, 네이버 버드',
@@ -362,11 +362,20 @@ function aliasPattern_(a) {
   return /^[A-Za-z0-9 .\-]+$/.test(a) ? '(?<![A-Za-z])' + esc + '(?![A-Za-z])' : esc;
 }
 
+/** 줄이 길면 max자 안쪽의 마지막 문장 끝에서 자르고, 없으면 단어 단위로 자르고 말줄임표를 붙인다 */
+function clipLine_(x, max) {
+  if (x.length <= max) return x;
+  const head = x.slice(0, max);
+  const m = /^[\s\S]*[.!?다요]\s/.exec(head);
+  if (m && m[0].length >= max * 0.6) return m[0].trim();
+  return head.replace(/\s+\S*$/, '') + '…';
+}
+
 /** 3줄 요약 배열 → '• 줄' 여러 줄 (최대 5줄) */
 function formatBullets_(b) {
   const arr = Array.isArray(b) ? b : String(b || '').split('\n');
   return arr.map(function (x) { return String(x || '').replace(/^\s*[•\-\*\d.)]+\s*/, '').trim(); })
-    .filter(Boolean).slice(0, 5).map(function (x) { return '• ' + x.slice(0, 90); }).join('\n');
+    .filter(Boolean).slice(0, 5).map(function (x) { return '• ' + clipLine_(x, 140); }).join('\n');
 }
 
 /** 기존 요약이 비었거나 잘렸는지 */
