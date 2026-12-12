@@ -63,6 +63,7 @@ import {
   getArchivedState,
   getArchivedArticles,
   resetDailyMarkers,
+  clearOldEmbeddings,
   listUsersWithStats,
   getUserById,
   updateUserByAdmin,
@@ -1149,6 +1150,14 @@ export default {
         getFeedOwnerId(env.DB).then((ownerId) => resetDailyMarkers(env.DB, PRIORITY_FEED_TITLES, { ownerId }))
           .then((r) => console.log('[cron] 보안·LG전자 표시 리셋:', JSON.stringify(r)))
           .catch((err) => console.log('[cron] 표시 리셋 실패:', String(err?.message || err)))
+      );
+    }
+    // 00:00 KST — 3일 넘은 기사의 임베딩 캐시 비우기 (D1 무료 용량 보호, 쓰기만 하고 외부 요청 없음)
+    if (plan.embeddingCleanup) {
+      ctx.waitUntil(
+        clearOldEmbeddings(env.DB)
+          .then((r) => console.log('[cron] 임베딩 정리:', JSON.stringify(r)))
+          .catch((err) => console.log('[cron] 임베딩 정리 실패:', String(err?.message || err)))
       );
     }
     if (plan.work === 'none') return;

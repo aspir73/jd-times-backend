@@ -26,7 +26,7 @@ const PRE_EXPORT_DECODE_MINUTES = [10 * 60 + 30, 15 * 60 + 30]; // 10:30·15:30 
 
 /**
  * @param {number} scheduledTime epoch ms (event.scheduledTime)
- * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean, rssCacheWrite: boolean}}
+ * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean, embeddingCleanup: boolean, rssCacheWrite: boolean}}
  */
 export function planCronRun(scheduledTime) {
   const kst = new Date(scheduledTime + KST_OFFSET_MS);
@@ -46,6 +46,7 @@ export function planCronRun(scheduledTime) {
     dailyExport: h === 6 && !onTheHour,
     intradayExport: onTheHour && INTRADAY_EXPORT_HOURS_KST.has(h),
     markerReset: onTheHour && h === 0,
+    embeddingCleanup: onTheHour && h === 0, // 00:00 KST — 3일 넘은 기사의 임베딩 캐시 비우기 (D1 용량)
     rssCacheWrite: work === 'collect' && onTheHour && h % 6 === 0,
   };
 }

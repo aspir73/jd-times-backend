@@ -208,6 +208,26 @@ export async function bulkUpsertArticleStatus(db, userId, articleIds, { isRead, 
 }
 
 /**
+ * 오래된 기사의 임베딩 캐시를 비운다. 임베딩(bge-m3 1024차원 JSON, 기사당 약 19KB)은 '같은 사건 묶기'에만 쓰이고
+ * 비교 시간창이 48시간이라, 3일 넘은 기사의 것은 더 쓰이지 않는다. 비우지 않으면 D1 무료 용량(500MB)을 임베딩이 94% 차지한다
+ * (2026-12-12 435MB 중 409MB). 기사·제목·링크는 그대로. 한 번에 limit행만 — 쓰기 한도(하루 10만 행)와 쿼리 크기 보호.
+ * @returns {Promise<{cleared: number}>}
+ */
+export async function clearOldEmbeddings(db, { days = 3, limit = 3000 } = {}) {
+  const result = await db
+    .prepare(
+      `UPDATE archived_articles SET embedding = NULL
+        WHERE article_id IN (
+          SELECT article_id FROM archived_articles
+           WHERE embedding IS NOT NULL AND first_seen_at < datetime('now', ?)
+           LIMIT ?)`
+    )
+    .bind(`-${Math.max(1, Math.floor(days))} days`, limit)
+    .run();
+  return { cleared: result?.meta?.changes ?? 0 };
+}
+
+/**
  * 매일 00:00 KST(스크랩 마감 23:59 직후, 2026-12-07 전엔 오전 10시) — 지정된 이름의 피드에 속한 기사의 스크랩/북마크 "표시 상태"를 초기화.
  * 사용자마다 자기가 그 이름으로 구독한 피드 기준으로 적용된다.
  * 주의: Today News의 영구 기록(picked_articles)은 절대 건드리지 않는다. 어제자 다이제스트는
