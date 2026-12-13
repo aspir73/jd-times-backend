@@ -7,13 +7,15 @@
  *
  * 무료 한도 사용량은 CF_API_TOKEN(Account Analytics 읽기 권한)과 CF_ACCOUNT_ID 비밀값이 있으면 Cloudflare GraphQL로 실측하고,
  * 없으면 D1에서 알 수 있는 값으로 추정한다 (KV·요청 수는 실측 불가 → 'unmeasured').
- * 부하를 줄이려고 결과를 20초 동안 메모리에 둔다 (D1 읽기 한도 보호).
+ * D1 읽기 한도(하루 500만 행) 보호: 결과를 20초, 기사 집계(건수·변환 대기·시간대별)는 5분 동안 메모리에 둔다.
+ * 여기서는 archived_articles를 통째로 세지 않는다 — 2026-12-13에 COUNT(*) 한 번(약 3.7만 행) × 30초 갱신이 하루 읽기의 97%를 썼다.
  */
 
 const DECODE_PROXY_URL_KV_KEY = 'system:decode_proxy_url';
 const DEFAULT_APP_URL = 'https://news.lifedeck.dev';
 const SCRIPT_NAME = 'jd-times-backend';
 const CACHE_MS = 20_000;
+const ARCHIVE_CACHE_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 6_000;
 const MAX_DECODE_ATTEMPTS = 3;
 
@@ -30,6 +32,7 @@ export const FREE_LIMITS = {
 };
 
 let memo = null;
+let archiveMemo = null;
 
 const sqliteUtcToMs = (s) => (s ? Date.parse(`${String(s).replace(' ', 'T')}Z`) : NaN);
 const pct = (used, limit) => (limit > 0 && Number.isFinite(used) ? Math.round((used / limit) * 1000) / 10 : null);
@@ -290,27 +293,16 @@ export function buildSystemStatus({ now, feeds, archive, decode, hourly, dbBytes
   };
 }
 
-export async function getSystemStatus(env, { now = Date.now(), force = false } = {}) {
-  if (!force && memo && now - memo.at < CACHE_MS) return memo.value;
-
+/** 기사 테이블 집계. 모두 인덱스 범위만 읽고, 전체 건수는 MAX(rowid)로 구한다(기사를 지우지 않아 건수와 같다). */
+export async function readArchiveStats(env, now = Date.now()) {
+  if (archiveMemo && now - archiveMemo.at < ARCHIVE_CACHE_MS) return archiveMemo.value;
   const nowSql = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
-  const utcDay = nowSql.slice(0, 10);
-  const [d1Probe, kvProbe] = await Promise.all([
-    timed(() => env.DB.prepare('SELECT 1 AS ok').first()),
-    timed(() => env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY)),
-  ]);
-  const [nas, vercel, usage] = await Promise.all([probeNas(env), probeVercel(env), fetchCloudflareUsage(env, now)]);
-
-  const [feedsRes, archiveRes, decodeRes, hourlyRes] = await env.DB.batch([
+  const [archiveRes, decodeRes, hourlyRes] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT id, title, rss_url, last_fetch_at, last_fetch_ok, last_fetch_error FROM feeds
-        WHERE id IN (SELECT feed_id FROM user_feeds)`
-    ),
-    env.DB.prepare(
-      `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN first_seen_at >= ? THEN 1 ELSE 0 END) AS new_today
+      `SELECT MAX(rowid) AS total,
+              (SELECT COUNT(*) FROM archived_articles WHERE first_seen_at >= ?) AS new_today
          FROM archived_articles`
-    ).bind(`${utcDay} 00:00:00`),
+    ).bind(`${nowSql.slice(0, 10)} 00:00:00`),
     env.DB.prepare(
       `SELECT SUM(CASE WHEN original_link IS NULL AND link LIKE '%news.google.com%' AND decode_attempts < ? THEN 1 ELSE 0 END) AS pending,
               SUM(CASE WHEN original_link IS NULL AND link LIKE '%news.google.com%' AND decode_attempts >= ? THEN 1 ELSE 0 END) AS gave_up
@@ -322,6 +314,27 @@ export async function getSystemStatus(env, { now = Date.now(), force = false } =
               SUM(CASE WHEN original_link IS NOT NULL THEN 1 ELSE 0 END) AS decoded
          FROM archived_articles WHERE first_seen_at >= datetime(?, '-24 hours') GROUP BY h ORDER BY h`
     ).bind(nowSql),
+  ]);
+  const value = { archiveRes, decodeRes, hourlyRes };
+  archiveMemo = { at: now, value };
+  return value;
+}
+
+export async function getSystemStatus(env, { now = Date.now(), force = false } = {}) {
+  if (!force && memo && now - memo.at < CACHE_MS) return memo.value;
+
+  const [d1Probe, kvProbe] = await Promise.all([
+    timed(() => env.DB.prepare('SELECT 1 AS ok').first()),
+    timed(() => env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY)),
+  ]);
+  const [nas, vercel, usage] = await Promise.all([probeNas(env), probeVercel(env), fetchCloudflareUsage(env, now)]);
+
+  const [feedsRes, { archiveRes, decodeRes, hourlyRes }] = await Promise.all([
+    env.DB.prepare(
+      `SELECT id, title, rss_url, last_fetch_at, last_fetch_ok, last_fetch_error FROM feeds
+        WHERE id IN (SELECT feed_id FROM user_feeds)`
+    ).all(),
+    readArchiveStats(env, now),
   ]);
 
   // 24시간을 시간 단위로 채워 공백(수집 안 된 시간)이 보이게 한다 (시각은 KST)
