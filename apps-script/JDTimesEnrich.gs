@@ -4,6 +4,7 @@
  * 월별 탭(YYYY-MM)의 빈 열 K~V에 행마다 보강 정보를 채운다. A~J(Worker 내보내기)와 행 수는 절대 건드리지 않는다.
  *   K 처리시각 | L 핵심 한 줄 | M 대상 기업 | N 전략 주제 | O 신호 유형 | P 기사 유형 | Q 자사 관련도
  *   R 제품·이벤트 | S 출시 단계 | T 사건 키 | U 원문 상태 | V 3줄 요약
+ *   (U의 값: 안 엶 / 읽음 / 실패 / 유료 / 오류 / ID없음 / 재시도 — 재시도는 enrichRedoBadRows가 표시해 원문을 다시 열 행)
  *   (전략 수립용 센싱: 주제 · 기업 · 신호 유형 · 일정(제품·이벤트·출시 단계)을 각각 별도 열로 두어 기업별·주제별·일정별로 집계할 수 있게 한다)
  *
  * 처리 방식
@@ -63,6 +64,7 @@ const ENRICH = {
   DEFAULT_MODEL: 'gemini-3.5-flash-lite',
   MAX_RUN_MS: 270 * 1000,   // 6분 실행 한도 안쪽에서 멈춤
   BATCH_ROWS: 25,           // 1단계 한 번에 묻는 행 수 (3줄 요약이 붙어 응답이 길어져 40→25)
+  SCAN_ROWS: 200,           // 한 묶음을 만들 때 훑는 최대 행 수 (이미 처리된 행은 건너뜀)
   BODY_BATCH: 8,            // 2단계 한 번에 여는 원문 수
   MAX_BODY_PER_RUN: 32,     // 한 실행에서 여는 원문 최대 수
   DEFAULT_RPM: 10,          // 분당 요청 한도 기본값 (GEMINI_RPM으로 바꿈)
@@ -72,7 +74,7 @@ const ENRICH = {
   BODY_CHARS: 4000,         // Gemini에 보내는 본문 최대 글자 수
   RECENT_KEYS: 100,         // 같은 사건 판단용으로 함께 보내는 최근 사건 키 수
   BACKFILL_HOURS: 48,       // 원문 읽기 보충: 수집일시(A)가 이 시간 안인 행만 다시 본다
-  BACKFILL_SCAN_ROWS: 2000, // 원문 읽기 보충: 탭 끝에서 거꾸로 훑는 최대 행 수
+  BACKFILL_SCAN_ROWS: 4000, // 원문 읽기 보충: 탭 끝에서 거꾸로 훑는 최대 행 수
   KEY_MERGE_DAYS: 7,        // 날짜만 다른 같은 사건 키를 하나로 맞추는 기간(일)
   // 대상 기업(M)에 자사를 넣는 기준: 제목에 삼성전자 자체가 나올 때만 (삼성물산·삼성화재 같은 계열사는 빼고)
   OWN_TITLE: /삼성전자|갤럭시(?!\s?코퍼레이션)|스마트싱스|비스포크|삼성(?!\s?(물산|화재|생명|SDS|SDI|바이오|증권|카드|중공업|전기|E&A|엔지니어링|웰스토리|자산운용|서울병원|병원|라이온즈|문화재단|동|역|디스플레이|메디슨|하만|전자\s?(서비스|판매)|글로벌리서치|벤처투자|경제연구소|금융))|(?<![A-Za-z])(Samsung Electronics|Galaxy|SmartThings|Bespoke)(?![A-Za-z])|(?<![A-Za-z])Samsung(?!\s?(SDS|SDI|Biologics|Bioepis|C&T|Heavy|Life|Fire|Securities|Card|Display|Electro-Mechanics|E&A|Medison|Engineering))(?![A-Za-z])/,
@@ -164,19 +166,142 @@ function redoEventRadar_(apply) {
     total += rows.length;
     Logger.log(tab + ': 대상 ' + rows.length + '행 (' + rows[0] + '~' + rows[rows.length - 1] + '행). 예: ' + v[rows[0] - 2][5]);
     if (!apply) return;
-    // 이어지는 행끼리 묶어서 K~V만 비운다
-    let i = 0;
-    while (i < rows.length) {
-      let j = i;
-      while (j + 1 < rows.length && rows[j + 1] === rows[j] + 1) j++;
-      sheet.getRange(rows[i], ENRICH.FIRST_COL, j - i + 1, ENRICH.HEADERS.length).clearContent();
-      i = j + 1;
-    }
+    clearEnrichRows_(sheet, rows);
     const pointerKey = 'ENRICH_NEXT_ROW_' + tab;
     const cur = Number(props.getProperty(pointerKey) || 0);
     if (cur && rows[0] < cur) props.setProperty(pointerKey, String(rows[0]));
   });
   Logger.log(apply ? '비웠습니다: 총 ' + total + '행. 다음 트리거(10분 안)부터 다시 분류합니다.' : '미리보기: 총 ' + total + '행이 대상입니다. 바뀐 것은 없습니다.');
+}
+
+/**
+ * 12-13 수정 전 코드가 잘못 넣은 행을 골라 다시 처리하게 만든다 (새 코드를 붙여넣은 뒤 실행).
+ *  1) enrichRedoBadRowsPreview — 대상 행 수와 예시만 로그에 남기고 아무것도 바꾸지 않는다. 먼저 실행해서 확인한다.
+ *  2) enrichRedoBadRows — 대상 행만 바꾼다. 이후 10분 트리거가 이어서 처리한다.
+ * 대상 (ENRICH_START_FROM 이후 수집분, A~J와 다른 행은 건드리지 않음)
+ *  ① 사건 키가 기사와 무관한 행 → K~V를 비우고 새 행처럼 다시 분류
+ *  ② 예전 추출 방식이 본문 대신 다른 글을 읽은 '읽음' 행 → K~V를 비우고 다시 분류 (원문을 다시 받아 비교해서 고른다)
+ *  ③ 원문 읽기 '실패' 행 → 원문 상태만 '재시도'로 바꿔 원문 읽기 보충이 U·V를 다시 채운다 (K~T는 그대로)
+ */
+function enrichRedoBadRowsPreview() { redoBadRows_(false); }
+function enrichRedoBadRows() { redoBadRows_(true); }
+
+function redoBadRows_(apply) {
+  const started = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  if (apply) {
+    if (Number(props.getProperty('ENRICH_BUSY_UNTIL') || 0) > Date.now()) throw new Error('보강이 지금 실행 중입니다. 몇 분 뒤에 다시 실행해 주세요.');
+    props.setProperty('ENRICH_BUSY_UNTIL', String(Date.now() + 6 * 60 * 1000)); // 확인하는 동안 트리거가 끼어들지 않게
+  }
+  try {
+    const ss = SpreadsheetApp.openById(props.getProperty('SHEET_ID'));
+    const startFrom = props.getProperty('ENRICH_START_FROM') || '';
+    // 처음 적용한 시각 뒤에 처리된 행은 새 코드 결과이므로 다시 고르지 않는다 (여러 번 실행해도 안전)
+    const before = props.getProperty('ENRICH_REDO_BEFORE') || '9999';
+    const now = new Date();
+    const prev = new Date(now.getTime()); prev.setDate(1); prev.setDate(0);
+    const tabs = [Utilities.formatDate(prev, ENRICH.TZ, 'yyyy-MM'), Utilities.formatDate(now, ENRICH.TZ, 'yyyy-MM')];
+    tabs.forEach(function (tab) {
+      const sheet = ss.getSheetByName(tab);
+      if (!sheet || sheet.getLastRow() < 2) return;
+      const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
+      const v = sheet.getRange(2, 1, sheet.getLastRow() - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+      const recent = []; const redo = {}; const read = []; const retry = [];
+      let badKeys = 0;
+      v.forEach(function (r, i) {
+        if (!r[C]) return;
+        const target = String(r[0]) >= startFrom && String(r[C]) < before;
+        const key = r[C + ENRICH.COL.KEY]; const status = r[C + ENRICH.COL.STATUS];
+        const a = { one_line: r[C + ENRICH.COL.ONE], companies: r[C + ENRICH.COL.COMP], product_event: r[C + ENRICH.COL.PRODUCT] };
+        if (key && !keySupported_(key, r, a, recent)) {
+          if (target) { redo[i + 2] = true; badKeys++; }
+        } else if (key) {
+          recent.unshift({ key: key, line: a.one_line });
+          if (recent.length > ENRICH.RECENT_KEYS) recent.length = ENRICH.RECENT_KEYS;
+        }
+        if (!target || redo[i + 2] || !canFetchBody_(r)) return;
+        if (status === '읽음') read.push(i + 2);
+        else if (status === '실패') retry.push(i + 2);
+      });
+
+      let wrongBody = 0; let checked = 0;
+      for (let s = 0; s < read.length && Date.now() - started < ENRICH.MAX_RUN_MS; s += 16) {
+        const chunk = read.slice(s, s + 16);
+        wrongBodyFlags_(chunk.map(function (row) { return v[row - 2][6]; })).forEach(function (bad, k) {
+          if (bad) { redo[chunk[k]] = true; wrongBody++; }
+        });
+        checked += chunk.length;
+      }
+
+      const rows = Object.keys(redo).map(Number).sort(function (x, y) { return x - y; });
+      Logger.log(tab + ': 다시 분류 ' + rows.length + '행 (무관한 사건 키 ' + badKeys + ', 다른 글을 읽음 ' + wrongBody + '), 원문 재시도 ' + retry.length + '행');
+      if (checked < read.length) Logger.log(tab + ': 시간이 모자라 읽음 ' + (read.length - checked) + '행은 확인하지 못했습니다. 적용 뒤 한 번 더 실행하세요.');
+      rows.slice(0, 10).forEach(function (row) { Logger.log('  ' + row + '행 ' + v[row - 2][C + ENRICH.COL.KEY] + ' | ' + String(v[row - 2][5]).slice(0, 50)); });
+      if (!apply) return;
+
+      retry.forEach(function (row) {
+        sheet.getRange(row, ENRICH.FIRST_COL + ENRICH.COL.STATUS, 1, 1).setNumberFormat('@').setValue('재시도');
+      });
+      if (!rows.length) return;
+      clearEnrichRows_(sheet, rows);
+      const pointerKey = 'ENRICH_NEXT_ROW_' + tab;
+      const cur = Number(props.getProperty(pointerKey) || 0);
+      if (cur && rows[0] < cur) props.setProperty(pointerKey, String(rows[0]));
+    });
+    if (apply && !props.getProperty('ENRICH_REDO_BEFORE')) {
+      props.setProperty('ENRICH_REDO_BEFORE', Utilities.formatDate(new Date(), ENRICH.TZ, 'yyyy-MM-dd HH:mm'));
+    }
+    Logger.log(apply ? '표시했습니다. 다음 트리거(10분 안)부터 다시 처리합니다.' : '미리보기입니다. 바뀐 것은 없습니다.');
+  } finally {
+    if (apply) props.deleteProperty('ENRICH_BUSY_UNTIL');
+  }
+}
+
+/** 이어지는 행끼리 묶어서 K~V만 비운다 */
+function clearEnrichRows_(sheet, rows) {
+  let i = 0;
+  while (i < rows.length) {
+    let j = i;
+    while (j + 1 < rows.length && rows[j + 1] === rows[j] + 1) j++;
+    sheet.getRange(rows[i], ENRICH.FIRST_COL, j - i + 1, ENRICH.HEADERS.length).clearContent();
+    i = j + 1;
+  }
+}
+
+/**
+ * 주소마다: 예전 추출 방식(첫 <article> 우선)이 지금 방식이 찾은 본문과 다른 글을 가져갔으면 true.
+ * 페이지를 못 받거나 지금 방식으로도 본문을 못 찾으면 판단할 수 없으므로 false.
+ */
+function wrongBodyFlags_(urls) {
+  let res;
+  try {
+    res = UrlFetchApp.fetchAll(urls.map(function (u) { return { url: u, muteHttpExceptions: true, followRedirects: true }; }));
+  } catch (err) { return urls.map(function () { return false; }); }
+  return res.map(function (r) {
+    try {
+      if (r.getResponseCode() !== 200) return false;
+      const type = String(r.getHeaders()['Content-Type'] || r.getHeaders()['content-type'] || '');
+      return readWrongText_(r.getContentText(detectCharset_(type, r.getBlob().getBytes())));
+    } catch (err) { return false; }
+  });
+}
+function readWrongText_(html) {
+  const body = extractArticleText_(html);
+  if (body.length < 200) return false;
+  // 12-13 전 방식 그대로: 첫 <article> → articleBody → 본문 div → 페이지 전체
+  const h = html.replace(/<(script|style|noscript|iframe|svg|nav|header|footer|aside|form)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  const pick = /<article[\s>][\s\S]*?<\/article>/i.exec(h)
+    || /<[^>]+itemprop=["']articleBody["'][^>]*>[\s\S]{200,}?<\/(div|section)>/i.exec(h)
+    || /<div[^>]+(id|class)=["'][^"']*(article[-_]?body|article[-_]?view|news[-_]?body|view[-_]?cont|newsct_article|articeBody|article_txt)[^"']*["'][^>]*>[\s\S]{200,}?<\/div>/i.exec(h);
+  const old = keyText_(htmlText_(pick ? pick[0] : h).slice(0, ENRICH.BODY_CHARS));
+  if (old.length < 150) return false; // 너무 짧으면 예전에도 '실패'였다
+  const now = keyText_(body.slice(0, 3000));
+  let found = 0, total = 0;
+  for (let at = 0; at + 20 <= now.length; at += Math.max(20, Math.floor(now.length / 10))) {
+    total++;
+    if (old.indexOf(now.slice(at, at + 20)) >= 0) found++;
+  }
+  return total >= 3 && found / total < 0.2;
 }
 
 /** 트리거를 지우고 멈춤 */
@@ -252,8 +377,13 @@ function enrichTab_(sheet, props, started, stats, quota) {
     // 다시 돌지 않아 3줄 요약을 영영 못 받는다. 다음 실행(10분 뒤)에서 새 한도로 이어서 처리한다.
     // 하루 한도 때문에 원문을 못 여는 상황이면 1단계는 계속 진행하고, 원문은 한도가 풀린 뒤 보충(backfillBodies_)에 맡긴다.
     if (bodyBudget <= 0 && quota.canSpendOnBodies()) { stats.deferred = (stats.deferred || 0) + (lastRow - next + 1); break; }
-    const count = Math.min(ENRICH.BATCH_ROWS, lastRow - next + 1);
-    const rows = sheet.getRange(next, 1, count, 11).getDisplayValues(); // A~K
+    // 물어볼 행(처리 안 된 IT 행)이 BATCH_ROWS개가 될 때까지 묶는다. 다시 처리하는 행이 흩어져 있어도 요청을 아낀다
+    let rows = sheet.getRange(next, 1, Math.min(ENRICH.SCAN_ROWS, lastRow - next + 1), 11).getDisplayValues(); // A~K
+    let count = 0;
+    for (let asks = 0; count < rows.length && asks < ENRICH.BATCH_ROWS; count++) {
+      if (!rows[count][10] && rows[count][9] && isItRow_(rows[count])) asks++;
+    }
+    rows = rows.slice(0, count);
     const nowStr = Utilities.formatDate(new Date(), ENRICH.TZ, 'yyyy-MM-dd HH:mm');
     const out = rows.map(function () { return blankOut_(); });
     const itIdx = [];
@@ -398,7 +528,7 @@ function backfillBodies_(sheet, props, started, stats, quota) {
       if (!r) return;
       // 쓰기 직전에 기사ID와 U·V를 다시 읽어, 행이 바뀌었거나 그사이 채워졌으면 건너뛴다
       const now = sheet.getRange(row, 10, 1, 13).getDisplayValues()[0]; // J~V
-      if (String(now[0]) !== String(id) || now[11] !== '안 엶' || now[12]) return;
+      if (String(now[0]) !== String(id) || (now[11] !== '안 엶' && now[11] !== '재시도') || now[12]) return;
       sheet.getRange(row, ENRICH.FIRST_COL + ENRICH.COL.STATUS, 1, 2).setNumberFormat('@').setValues([r]);
       stats.backfilled = (stats.backfilled || 0) + 1;
       if (r[1]) stats.bullets = (stats.bullets || 0) + 1;
@@ -412,13 +542,14 @@ function pickBackfillRows_(v, since, matchRivals, matchOwn) {
   const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
   const picks = [];
   v.forEach(function (r, i) {
-    if (!r[C] || r[C + ENRICH.COL.STATUS] !== '안 엶' || r[C + ENRICH.COL.BULLETS]) return;
-    if (String(r[0]) < since || !r[9]) return;
+    const retry = r[C + ENRICH.COL.STATUS] === '재시도'; // enrichRedoBadRows가 표시한 행: 수집 시각과 상관없이 다시 연다
+    if (!r[C] || (!retry && r[C + ENRICH.COL.STATUS] !== '안 엶') || r[C + ENRICH.COL.BULLETS]) return;
+    if ((!retry && String(r[0]) < since) || !r[9]) return;
     const a = { theme: r[C + ENRICH.COL.THEME], type: r[C + ENRICH.COL.TYPE], relevance: Number(r[C + ENRICH.COL.REL]) || 0,
       companies: r[C + ENRICH.COL.COMP], one_line: r[C + ENRICH.COL.ONE] };
     const item = toItem_(r, matchRivals, matchOwn);
-    if (!isCandidate_(a, item, matchRivals, matchOwn) || !canFetchBody_(r)) return;
-    if (!(needsBody_(r) || a.relevance >= ENRICH.BODY_MIN_REL)) return;
+    if (!canFetchBody_(r)) return;
+    if (!retry && !(isCandidate_(a, item, matchRivals, matchOwn) && (needsBody_(r) || a.relevance >= ENRICH.BODY_MIN_REL))) return;
     picks.push({ i: i, rel: a.relevance, hit: (item.rivals || item.own) ? 1 : 0 });
   });
   picks.sort(function (x, y) { return y.rel - x.rel || y.hit - x.hit || y.i - x.i; });
