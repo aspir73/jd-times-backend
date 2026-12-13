@@ -1169,7 +1169,7 @@ export default {
         .then(() => runBreakingDetection(env, { search }))
         .then((r) => console.log('[cron] 긴급 속보:', JSON.stringify(r).slice(0, 300)))
         .catch((err) => console.log('[cron] 긴급 속보 확인 실패:', String(err?.message || err)));
-    // 11:00·16:00 KST — 그 시각의 원래 작업이 끝난 뒤 시트 내보내기를 한 번 더 한다
+    // 낮 내보내기 시각(dailyExport.js INTRADAY_EXPORT_HOURS_KST) — 그 시각의 원래 작업이 끝난 뒤 시트 내보내기를 한 번 더 한다
     // (Today News 대시보드 예약 작업 12:00·16:30이 지난 12시간 기사를 시트에서 읽기 때문. 이미 있는 기사ID는 Apps Script가 건너뜀)
     const thenIntradayExport = (work) =>
       plan.intradayExport

@@ -3,12 +3,12 @@
  * 실행 시각(KST)을 보고 이번에 할 일을 정한다. wrangler.toml의 crons와 아래 CRON 문자열이 같아야 한다.
  *
  * 예전 Cron과 같은 일정:
- * - 06:30~10:00 KST는 30분마다 수집 (예전 '*\/30 21-23 * * *'·'30 0 * * *'·'0 1 * * *' + 매시 정각)
+ * - 06:30~10:00 KST는 30분마다 수집 (08:30·09:30은 아래 2026-12-13 변경으로 변환) (예전 '*\/30 21-23 * * *'·'30 0 * * *'·'0 1 * * *' + 매시 정각)
  * - 그 밖의 정각은 시간대표(src/collectSchedule.js)대로 수집, 수집하지 않는 정각엔 원문 링크 변환만
- * - 10:30·15:30은 원문 링크 변환만 한다 (2026-12-09: 낮 내보내기(11:00·16:00) 직전에 그 사이 수집분을 변환해 두려고. 낮엔 매시 수집만 해서
- *   변환이 없었고, 그 바람에 16:00 묶음의 원문 링크·요약 채움이 1%였다)
+ * - 낮 내보내기 30분 전(08:30·09:30·10:30·12:30·14:30·15:30·20:30)은 원문 링크 변환만 한다. 낮엔 매시 수집만 해서 변환이 없으면
+ *   구글 뉴스 링크 그대로 시트에 들어간다(2026-12-09 16:00 묶음의 원문 링크 채움 1%)
  * - 그 밖의 30분엔 아무것도 하지 않음
- * - 06:30 시트 내보내기, 11:00·16:00 낮 시트 내보내기, 00:00 보안·LG전자 표시 리셋
+ * - 06:30 시트 내보내기, 05·09·10·11·13·15·16·21시 낮 시트 내보내기(2026-12-13 늘림), 00:00 보안·LG전자 표시 리셋
  * - RSS 원본 KV 캐시(장애 때 마지막 수단)는 0·6·12·18시 정각 수집 때만 갱신 (2026-12-08 KV 하루 쓰기 1,000번 한도 —
  *   예전엔 수집마다 구글 뉴스 피드 수(약 25개)만큼 썼다)
  * 바뀐 점: 07:00·08:00·10:00은 예전엔 링크 변환과 수집이 Cron 두 개로 따로 돌았지만, 이제 한 번의 실행(외부 요청 50개 한도)이라
@@ -22,7 +22,9 @@ export const CRON = '*/30 * * * *';
 const KST_OFFSET_MS = 9 * 3600 * 1000;
 const MORNING_START = 6 * 60 + 30; // 06:30 KST
 const MORNING_END = 10 * 60; // 10:00 KST
-const PRE_EXPORT_DECODE_MINUTES = [10 * 60 + 30, 15 * 60 + 30]; // 10:30·15:30 KST — 낮 내보내기 30분 전 변환 전용 실행
+// 낮 내보내기 30분 전 변환 전용 실행 (KST). 05:00은 그 실행 자체가 변환 뒤 내보내기라 따로 두지 않는다.
+// 08:30·09:30은 아침 30분 수집 대신 변환한다 (바로 다음 09:00·10:00에 수집이 있다)
+const PRE_EXPORT_DECODE_MINUTES = new Set([8, 9, 10, 12, 14, 15, 20].map((hour) => hour * 60 + 30));
 
 /**
  * @param {number} scheduledTime epoch ms (event.scheduledTime)
@@ -37,8 +39,9 @@ export function planCronRun(scheduledTime) {
   const morning = minuteOfDay >= MORNING_START && minuteOfDay <= MORNING_END;
 
   let work;
-  if (morning) work = 'collect';
-  else if (!onTheHour) work = minuteOfDay >= PRE_EXPORT_DECODE_MINUTES[0] && minuteOfDay < PRE_EXPORT_DECODE_MINUTES[0] + 15 || minuteOfDay >= PRE_EXPORT_DECODE_MINUTES[1] && minuteOfDay < PRE_EXPORT_DECODE_MINUTES[1] + 15 ? 'decode' : 'none';
+  if (!onTheHour && PRE_EXPORT_DECODE_MINUTES.has(minuteOfDay - (m % 30))) work = 'decode';
+  else if (morning) work = 'collect';
+  else if (!onTheHour) work = 'none';
   else work = isHourlyCollectRun(scheduledTime) ? 'collect' : 'decode';
 
   return {
