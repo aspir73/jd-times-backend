@@ -26,6 +26,12 @@ Cloudflare Worker + D1 + KV. 프론트엔드는 별도 저장소 `aspir73/jd-tim
 ## 알아둘 제약
 - Workers 무료 플랜: 계정당 Cron 5개, 요청당 서브리퀘스트 50개, CPU 10ms. JD Times는 Cron **1개**(`*/30 * * * *`)만 쓴다(2026-12-07 통합, 나머지 계정 사용: jd-golf-hub-backend 1개). 새 정기 작업은 Cron을 추가하지 말고 `src/cronPlan.js`의 `planCronRun`(실행 시각 KST로 할 일 결정)에 넣는다. 한 실행에 수집과 변환을 함께 넣으면 서브리퀘스트 50개를 나눠 쓰게 되니 주의.
 - 무료 한도: **KV 쓰기 하루 1,000번(계정 전체, 골프 앱 포함 — 2026-12-07에 930번까지 참)**, D1 쓰기 하루 10만 행. 매 수집·매 요청마다 KV를 쓰거나, 바뀌지 않은 행을 D1에 다시 쓰는 코드를 넣지 않는다(2026-12-08 정리: 아카이브는 바뀐 기사만 쓰기, RSS KV 캐시는 하루 4번, 속보·대시보드 캐시 쓰기 줄임). 사용량 확인: `npx wrangler d1 info jd-times-db`, KV는 대시보드 또는 GraphQL `kvOperationsAdaptiveGroups`.
+- **무료 한도 점검은 코드를 쓸 때와 확인할 때 모두 필수** (2026-12-13: 화면 하나의 `COUNT(*)`가 30초마다 돌아 D1 읽기 하루 500만 행을 넘기고 앱 전체가 잠겼다):
+  - 새 D1 쿼리는 "한 번에 읽는 행 × 하루 실행 횟수"를 계산해 보고 넣는다. 읽는 행은 결과 행이 아니라 훑는 행이다. 큰 테이블(`archived_articles`, 수만 행)의 전체 스캔·전체 `COUNT`·인덱스 없는 조건은 화면 갱신·요청·Cron처럼 반복되는 경로에 넣지 않는다.
+  - 화면 자동 갱신은 보일 때만, 1분 이상 간격, 서버 캐시를 둔다. 자동 갱신 화면은 "하루 종일 켜 둔 경우"로 계산한다.
+  - 확인·진단용 `wrangler d1 execute`도 한도를 쓴다 — 큰 테이블은 인덱스 범위·`LIMIT`로만 조회하고 같은 조회를 반복하지 않는다.
+  - KV 쓰기(하루 1,000번), D1 쓰기(10만 행), 요청당 외부 요청 50개·CPU 10ms도 같이 따진다.
+  - 배포 후에는 `npx wrangler d1 insights jd-times-db --sort-type=sum --sort-by=reads`로 새 쿼리가 읽기를 늘리지 않았는지 확인한다.
 - Cron 문자열은 `wrangler.toml`과 `src/cronPlan.js`(`CRON`)에서 정확히 같아야 한다(테스트가 확인).
 - 매일 06:30 KST(21:30 UTC)에 수집 → 구글 시트 내보내기(`src/dailyExport.js`, Apps Script는 `apps-script/JDTimesExport.gs`). Apps Script를 고치면 사용자가 직접 "새 버전으로 배포"해야 반영된다. (07:00 KST 대시보드 회차보다 30분 먼저 끝내두기 위한 시각 — 바꾸려면 `src/cronPlan.js`의 `dailyExport` 조건을 바꿀 것.)
 - 하루 3번(07:00·12:30·16:30 KST) Claude 예약 작업이 시트를 읽어 "Today 대시보드" 탭(Top 10 등)과 "CEO 보고" 탭(같은 Top 10의 전략 인사이트, 분류 열 = '회차 HH:mm')에 행을 추가한다(이 저장소 코드는 바꾸지 않음, 메일 없음). 앱은 `/api/admin/today-dashboard`·`/api/admin/ceo-report`로 읽는다. 옛 07:00 CEO 선정 작업·메일은 2026-12-07 중단.
