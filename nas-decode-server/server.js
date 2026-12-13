@@ -523,6 +523,7 @@ const OUTLET_RSS_DOMAINS = [
   'infoworld.com', 'cloudcomputing-news.net', 'darkreading.com', 'thehackernews.com', 'feedburner.com',
   'samsung.com',
   'wishket.com', // 요즘IT (yozm.wishket.com) — 2026-12-05 IT 커뮤니티 피드
+  'it.chosun.com', // IT조선 전체기사 RSS (2026-12-13)
   'clien.net', // 게시판 목록 HTML만 (CLIEN_NEWS_BOARD_URL) — 아래 클리앙 처리 참고
 ];
 const OUTLET_BATCH_MAX_URLS = 20;
@@ -583,7 +584,8 @@ export function parseOutletFeed(xml, { now = Date.now(), maxItems = OUTLET_MAX_I
     const link = isAtom ? atomLink(block) : feedText(firstTag(block, ['link'])) || feedText(firstTag(block, ['guid']));
     if (!title || !/^https?:\/\//i.test(link)) continue;
     const dateRaw = feedText(firstTag(block, isAtom ? ['published', 'updated'] : ['pubDate', 'dc:date', 'published', 'updated']));
-    const ms = Date.parse(dateRaw);
+    // 시간대 없는 'YYYY-MM-DD HH:mm:ss'(IT조선)는 한국 시간
+    const ms = Date.parse(/^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?$/.test(dateRaw) ? `${dateRaw.replace(' ', 'T')}+09:00` : dateRaw);
     if (Number.isFinite(ms) && now - ms > maxAgeHours * 3600 * 1000) continue;
     let summary = feedText(firstTag(block, isAtom ? ['summary', 'content'] : ['description', 'content:encoded', 'summary']));
     if (summary.length > OUTLET_SUMMARY_CHARS) summary = `${summary.slice(0, OUTLET_SUMMARY_CHARS)}…`;
@@ -668,9 +670,74 @@ async function fetchClienBoard(rawUrl, now = Date.now()) {
   }
 }
 
+// ───────── 매일경제 IT(테크·과학) 인기뉴스 (2026-12-13) ─────────
+// 매일경제 RSS에는 IT 분야가 없어 '많이 본 기사' 페이지의 1~10위를 읽는다. 목록엔 발행 시각·요약이 없어
+// 처음 보는 기사만 본문 페이지의 meta(발행 시각·소개 문구)를 한 번 읽고 기억한다. 전문은 저장하지 않는다.
+export const MK_IT_RANKING_URL = 'https://www.mk.co.kr/news/ranking/it';
+const MK_TOP_N = 10;
+const mkMeta = new Map(); // 기사 주소 → {pubDate, summary}
+
+export function isMkRankingUrl(raw) {
+  try {
+    const u = new URL(raw);
+    return u.hostname === 'www.mk.co.kr' && u.pathname.replace(/\/$/, '') === '/news/ranking/it' && !u.search;
+  } catch {
+    return false;
+  }
+}
+
+/** 인기뉴스 페이지 HTML → 순위순 [{title, link}] (테크·과학 1~maxItems위) */
+export function parseMkRanking(html, { maxItems = MK_TOP_N } = {}) {
+  const ranked = new Map(); // 순위 → {title, link}
+  for (const [, attrs, inner] of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)) {
+    if (!attrs.includes('data-section="인기뉴스"') || !attrs.includes('data-category_3depth="테크·과학"')) continue;
+    const link = attrs.match(/href="(https:\/\/www\.mk\.co\.kr\/news\/[a-z-]+\/\d+)"/);
+    const rank = Number(attrs.match(/data-idx="(\d+)"/)?.[1]);
+    const title = feedText(inner.match(/<(span class="text"|h3 class="news_ttl")[^>]*>([\s\S]*?)<\/(?:span|h3)>/)?.[2] || '');
+    if (link && title && rank >= 1 && rank <= maxItems) ranked.set(rank, { title, link: link[1] });
+  }
+  return [...ranked.keys()].sort((a, b) => a - b).map((r) => ranked.get(r));
+}
+
+/** 기사 페이지 HTML → {pubDate, summary} */
+export function parseMkArticleMeta(html) {
+  const meta = (name) => feedText(html.match(new RegExp(`<meta property="${name}" content="([^"]*)"`))?.[1] || '');
+  const ms = Date.parse(meta('article:published_time'));
+  let summary = meta('og:description');
+  if (summary.length > OUTLET_SUMMARY_CHARS) summary = `${summary.slice(0, OUTLET_SUMMARY_CHARS)}…`;
+  return { pubDate: Number.isFinite(ms) ? new Date(ms).toISOString() : '', summary };
+}
+
+async function fetchMkRanking(rawUrl) {
+  try {
+    const res = await fetchWithTimeout(MK_IT_RANKING_URL, { headers: BROWSER_HEADERS, redirect: 'manual' });
+    if (!res.ok) return { url: rawUrl, ok: false, status: res.status, error: `HTTP_${res.status}` };
+    const list = parseMkRanking(await res.text());
+    if (!list.length) return { url: rawUrl, ok: false, error: 'MK_PARSE_FAILED' };
+    const items = await mapWithConcurrency(list, 3, async (item) => {
+      let meta = mkMeta.get(item.link);
+      if (!meta) {
+        try {
+          const page = await fetchWithTimeout(item.link, { headers: BROWSER_HEADERS, redirect: 'manual' });
+          if (page.ok) {
+            meta = parseMkArticleMeta(await page.text());
+            mkMeta.set(item.link, meta);
+          }
+        } catch {}
+      }
+      return { ...item, pubDate: meta?.pubDate || '', summary: meta?.summary || '' };
+    });
+    for (const link of mkMeta.keys()) if (!list.some((i) => i.link === link)) mkMeta.delete(link);
+    return { url: rawUrl, ok: true, items };
+  } catch (err) {
+    return { url: rawUrl, ok: false, error: String(err.message || err).slice(0, 120) };
+  }
+}
+
 /** 허용 도메인 매체 RSS 하나를 받아 해석. 실패해도 예외 대신 {ok:false} */
 async function fetchOutletFeed(rawUrl) {
   if (isClienBoardUrl(rawUrl)) return fetchClienBoard(rawUrl);
+  if (isMkRankingUrl(rawUrl)) return fetchMkRanking(rawUrl);
   if (!isAllowedOutletUrl(rawUrl)) return { url: rawUrl, ok: false, error: 'HOST_NOT_ALLOWED' };
   // clien.net은 위 게시판 주소만 받는다 (다른 클리앙 주소로 접속을 늘리지 않게)
   if (/(^|\.)clien\.net$/i.test(new URL(rawUrl).hostname)) return { url: rawUrl, ok: false, error: 'HOST_NOT_ALLOWED' };
