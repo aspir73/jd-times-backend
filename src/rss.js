@@ -302,7 +302,7 @@ export async function fetchRssViaNasRelay(rssUrl, env, { writeCache = false } = 
 /**
  * @param {{writeCache?: boolean}} [opts] writeCache: 받아 온 원본을 KV에 장애 대비용으로 저장할지 (기본 안 함 — KV 하루 쓰기 1,000번 한도)
  */
-export async function fetchArticlesForFeed(feed, env, force = false, { writeCache = false } = {}) {
+export async function fetchArticlesForFeed(feed, env, force = false, { writeCache = false, skipNas = false } = {}) {
   const feedMeta = { id: feed.id, title: feed.title, category: feed.category };
 
   if (!force) {
@@ -317,7 +317,7 @@ export async function fetchArticlesForFeed(feed, env, force = false, { writeCach
 
   // 0차: 구글 뉴스 주소는 NAS 릴레이(가정용 IP)로 먼저 받는다. 구글이 Worker(Cloudflare IP)의 RSS 요청과
   // rss2json까지 막는 일이 생겨서(2026-12-03, 새로 추가한 피드는 어느 경로로도 못 받음) 추가했다.
-  const viaNas = await fetchRssViaNasRelay(feed.rss_url, env, { writeCache });
+  const viaNas = skipNas ? null : await fetchRssViaNasRelay(feed.rss_url, env, { writeCache });
   if (viaNas) return parseRssItems(viaNas, feedMeta);
 
   try {
@@ -335,6 +335,107 @@ export async function fetchArticlesForFeed(feed, env, force = false, { writeCach
       return fallbackToStaleCache(env, feed, feedMeta);
     }
   }
+}
+
+const GOOGLE_BATCH_SIZE = 20; // NAS 릴레이 /rss-google-batch 상한
+const GOOGLE_BATCH_TIMEOUT_MS = 45000;
+// 묶음 수집에 실패한 피드를 하나씩 다시 받는 상한. 피드당 요청이 최대 3개(직접 2번 + rss2json)라서
+// 전부 다시 받으면 NAS 장애 때 실행당 외부 요청 50개를 넘는다.
+const GOOGLE_SINGLE_RETRY_MAX = 8;
+
+/**
+ * 구글 뉴스 피드 여러 개를 NAS 릴레이 POST /rss-google-batch로 묶어서 받는다 (요청 1번에 최대 20개).
+ * 피드마다 요청 1개를 쓰면 피드가 늘수록 실행당 외부 요청 50개 한도에 걸린다 (2026-12-13).
+ * 실패한 피드는 최대 8개만 예전 경로(직접 → rss2json → 만료 캐시)로 다시 받고, 나머지는 다음 실행에 맡긴다.
+ * 릴레이가 묶음 경로를 모르면(404) 예전처럼 하나씩 받는다.
+ * @param {{force?: boolean, writeCache?: boolean}} [opts] force=false면 신선한 KV 캐시가 있는 피드는 요청하지 않는다
+ * @returns {Promise<PromiseSettledResult<Array>[]>} feeds와 같은 순서 (Promise.allSettled와 같은 모양)
+ */
+export async function fetchGoogleFeeds(feeds, env, { force = true, writeCache = false } = {}) {
+  const out = new Array(feeds.length);
+  const metaOf = (f) => ({ id: f.id, title: f.title, category: f.category });
+  const done = (i, value) => (out[i] = { status: 'fulfilled', value });
+
+  let pending = feeds.map((_, i) => i);
+  if (!force) {
+    const cached = await Promise.all(
+      feeds.map(async (f) => {
+        const direct = await readCacheEntry(env.RSS_CACHE, await rssCacheKey('rss', f.rss_url));
+        if (isFreshEntry(direct)) return parseRssItems(direct.xml, metaOf(f));
+        if (!env.RSS2JSON_API_KEY) return null;
+        const viaJson = await readCacheEntry(env.RSS_CACHE, await rssCacheKey('rss2json', f.rss_url));
+        return isFreshEntry(viaJson) ? parseRss2JsonItems(viaJson.items, metaOf(f)) : null;
+      })
+    );
+    cached.forEach((items, i) => items && done(i, items));
+    pending = pending.filter((i) => !cached[i]);
+  }
+  if (pending.length === 0) return out;
+
+  const failed = new Map(); // index → 사유
+  const unbatched = []; // 릴레이가 예전 버전
+  const base = env.RSS_CACHE ? await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY).catch(() => null) : null;
+  if (!base) {
+    pending.forEach((i) => failed.set(i, 'NAS_RELAY_NOT_CONFIGURED'));
+  } else {
+    const relay = new URL(base);
+    relay.pathname = relay.pathname.replace(/\/decode\/?$/, '') + '/rss-google-batch';
+    relay.search = '';
+    const chunks = [];
+    for (let i = 0; i < pending.length; i += GOOGLE_BATCH_SIZE) chunks.push(pending.slice(i, i + GOOGLE_BATCH_SIZE));
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        const fail = (error) => chunk.forEach((i) => failed.set(i, error));
+        try {
+          const res = await fetchWithTimeout(
+            relay.toString(),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(env.DECODE_PROXY_TOKEN ? { Authorization: `Bearer ${env.DECODE_PROXY_TOKEN}` } : {}),
+              },
+              body: JSON.stringify({ urls: chunk.map((i) => feeds[i].rss_url) }),
+            },
+            GOOGLE_BATCH_TIMEOUT_MS
+          );
+          if (res.status === 404) return void unbatched.push(...chunk);
+          if (!res.ok) return fail(`NAS_RSS_BATCH_${res.status}`);
+          const data = await res.json();
+          if (!Array.isArray(data?.results) || data.results.length !== chunk.length) return fail('NAS_RSS_BATCH_BAD_RESPONSE');
+          await Promise.all(
+            chunk.map(async (i, n) => {
+              const r = data.results[n];
+              if (!r?.ok || typeof r.xml !== 'string') return void failed.set(i, String(r?.error || 'FAILED'));
+              if (writeCache) {
+                const key = await rssCacheKey('rss', feeds[i].rss_url);
+                await writeCacheEntry(env.RSS_CACHE, key, { xml: r.xml, fetchedAt: Date.now() });
+              }
+              done(i, parseRssItems(r.xml, metaOf(feeds[i])));
+            })
+          );
+        } catch (err) {
+          fail(`NAS_RSS_BATCH_ERROR: ${String(err?.message || err).slice(0, 80)}`);
+        }
+      })
+    );
+    console.log('[rss] 구글 RSS 묶음 수집:', pending.length - failed.size - unbatched.length, '/', pending.length);
+  }
+
+  // 30분마다 시작 위치를 옮겨, NAS 장애가 길어져도 같은 8개만 반복하지 않게 한다
+  const failedIdx = [...failed.keys()];
+  const start = failedIdx.length ? (Math.floor(Date.now() / 1800000) * GOOGLE_SINGLE_RETRY_MAX) % failedIdx.length : 0;
+  const retry = [...failedIdx.slice(start), ...failedIdx.slice(0, start)].slice(0, GOOGLE_SINGLE_RETRY_MAX);
+  const single = [...unbatched.map((i) => [i, false]), ...retry.map((i) => [i, true])];
+  const singles = await Promise.allSettled(
+    single.map(([i, skipNas]) => fetchArticlesForFeed(feeds[i], env, true, { writeCache, skipNas }))
+  );
+  single.forEach(([i], n) => (out[i] = singles[n]));
+  failed.forEach((error, i) => {
+    if (!out[i]) out[i] = { status: 'rejected', reason: new Error(error) };
+  });
+  return out;
 }
 
 export function extractSummary(rawDescription, title, source) {

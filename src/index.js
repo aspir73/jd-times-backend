@@ -1,4 +1,4 @@
-import { fetchArticlesForFeed, fetchOutletFeedsViaNas, getFetchCount, isGoogleNewsFeed } from './rss.js';
+import { fetchArticlesForFeed, fetchGoogleFeeds, fetchOutletFeedsViaNas, getFetchCount, isGoogleNewsFeed } from './rss.js';
 import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N, scoreClusterHotness } from './grouping.js';
 import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
@@ -264,14 +264,10 @@ async function collectUserClusters(env, ctx, user, { feedId, category, windowHou
   const liveFeeds = feeds.filter(
     (feed) => isGoogleNewsFeed(feed) && (force || !(feed.last_fetch_ok && Number(feed.last_fetch_at) >= recentMs))
   );
-  const settledResults = await Promise.allSettled(
-    liveFeeds.map((feed) =>
-      fetchArticlesForFeed(
-        { id: feed.id, rss_url: feed.rss_url, title: feed.catalog_title, category: feed.catalog_category },
-        env,
-        force
-      )
-    )
+  const settledResults = await fetchGoogleFeeds(
+    liveFeeds.map((feed) => ({ id: feed.id, rss_url: feed.rss_url, title: feed.catalog_title, category: feed.catalog_category })),
+    env,
+    { force }
   );
 
   const failedFeeds = [];
@@ -938,12 +934,12 @@ async function runScheduledArchive(env, { writeCache = false, exportAfter = fals
   const feeds = (await getSubscribedFeeds(env.DB)).filter((f) => f.type !== 'EVENT' || activeEventFeedIds.has(f.id));
   if (feeds.length === 0) return;
 
-  // 구글 뉴스 피드는 하나씩(NAS 릴레이 /rss), 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 NAS 릴레이 /rss-batch로 묶어서 받는다.
+  // 구글 뉴스 피드는 NAS 릴레이 /rss-google-batch로, 매체 자체 RSS(외신 매체·삼성 뉴스룸)는 NAS 릴레이 /rss-batch로 묶어서 받는다.
   // 매체 피드는 일괄 수집이 실패해도 하나씩 다시 받지 않는다 — 실행당 외부 요청 50개 한도를 넘기므로, 다음 실행에 맡긴다.
   const googleFeeds = feeds.filter((feed) => isGoogleNewsFeed(feed));
   const outletFeeds = feeds.filter((feed) => !isGoogleNewsFeed(feed));
   const [settled, outletResults] = await Promise.all([
-    Promise.allSettled(googleFeeds.map((feed) => fetchArticlesForFeed(feed, env, true, { writeCache }))), // force=true: 캐시 무시하고 매번 새로 수집 (KV 저장은 하루 4번)
+    fetchGoogleFeeds(googleFeeds, env, { force: true, writeCache }), // force=true: 캐시 무시하고 매번 새로 수집 (KV 저장은 하루 4번)
     outletFeeds.length ? fetchOutletFeedsViaNas(outletFeeds, env) : new Map(),
   ]);
 

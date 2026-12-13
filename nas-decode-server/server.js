@@ -16,6 +16,8 @@
  *
  * 일괄 변환: POST /decode-batch  본문 {"urls": [...최대 20개], "summary": true}
  *   → {"results": [{"url": 원문|null, "summary"?: 설명}, ...]} (요청 순서 그대로).
+ * 구글 뉴스 RSS 일괄 수집: POST /rss-google-batch  본문 {"urls": [...news.google.com/rss 주소 최대 20개]}
+ *   → {"results": [{ok, xml} | {ok:false, error}]} (요청 순서 그대로, 검색 피드는 안 쓰는 태그를 뺀 원본 XML).
  * 외신 RSS 일괄 수집: POST /rss-batch  본문 {"urls": [...허용 도메인 매체 RSS 최대 20개]}
  *   → {"results": [{url, ok, items:[{title, link, pubDate, summary}]}]} (NAS가 RSS/Atom을 해석해 최근 48시간·30건만)
  *   클리앙 '새로운소식' 게시판(https://www.clien.net/service/board/news)은 RSS가 없어 목록 HTML을 해석한다
@@ -414,6 +416,30 @@ function parseGoogleNewsRssUrl(raw) {
   }
 }
 
+// 구글 뉴스 검색 피드의 <description>(제목+언론사 반복)과 <guid>(link와 같은 긴 문자열)는 Worker가 쓰지 않는다.
+// 묶음 응답에서 빼서 전송량과 Worker의 해석 시간(CPU 10ms 한도)을 줄인다.
+export function slimGoogleNewsXml(rssUrl, xml) {
+  let search = false;
+  try {
+    search = new URL(rssUrl).pathname.startsWith('/rss/search');
+  } catch {}
+  return search ? xml.replace(/<(description|guid)\b[^>]*>[\s\S]*?<\/\1>/g, '') : xml;
+}
+
+async function fetchGoogleNewsRss(rawUrl) {
+  const target = parseGoogleNewsRssUrl(rawUrl);
+  if (!target) return { ok: false, error: 'ONLY_GOOGLE_NEWS_RSS_ALLOWED' };
+  try {
+    const upstream = await fetchWithRetry(target, { headers: BROWSER_HEADERS }, 2);
+    if (!upstream.ok) return { ok: false, error: `HTTP_${upstream.status}` };
+    const xml = await upstream.text();
+    if (!/<rss[\s>]/.test(xml.slice(0, 500))) return { ok: false, error: 'NOT_A_FEED' };
+    return { ok: true, xml: slimGoogleNewsXml(target, xml) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err).slice(0, 120) };
+  }
+}
+
 const BATCH_MAX_URLS = 20;
 const BATCH_CONCURRENCY = 5;
 const BATCH_MAX_BODY_BYTES = 64 * 1024;
@@ -738,6 +764,41 @@ const server = http.createServer(async (req, res) => {
       console.log(
         `[rss-batch] ${results.length - failed.length}/${results.length}개 성공, 항목 ${results.reduce((n, r) => n + (r.items?.length || 0), 0)}건, ${Date.now() - started}ms` +
           (failed.length ? ` 실패: ${failed.map((r) => `${new URL(r.url).hostname}(${r.error})`).join(', ')}` : '')
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ results }));
+    } catch (err) {
+      res.writeHead(err.status || 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'RSS_BATCH_FAILED', detail: String(err.message || err) }));
+    }
+    return;
+  }
+
+  // 구글 뉴스 RSS 묶음 수집: Worker의 실행당 외부 요청 50개 한도 때문에 피드 여러 개를 요청 1번에 받는다
+  if (requestUrl.pathname === '/rss-google-batch') {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'POST_ONLY' }));
+      return;
+    }
+    if (!checkAuth(req)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'UNAUTHORIZED' }));
+      return;
+    }
+    try {
+      const parsed = parseOutletBatchBody(await readBody(req, BATCH_MAX_BODY_BYTES));
+      if (!parsed) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'BAD_BATCH_BODY', maxUrls: OUTLET_BATCH_MAX_URLS }));
+        return;
+      }
+      const started = Date.now();
+      const results = await mapWithConcurrency(parsed.urls, BATCH_CONCURRENCY, (u) => fetchGoogleNewsRss(u));
+      const failed = results.filter((r) => !r.ok);
+      console.log(
+        `[rss-google-batch] ${results.length - failed.length}/${results.length}개 성공, ${Date.now() - started}ms` +
+          (failed.length ? ` 실패: ${failed.map((r) => r.error).join(', ')}` : '')
       );
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ results }));
