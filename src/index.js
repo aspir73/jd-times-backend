@@ -1,4 +1,4 @@
-import { fetchArticlesForFeed, fetchOutletFeedsViaNas, isGoogleNewsFeed } from './rss.js';
+import { fetchArticlesForFeed, fetchOutletFeedsViaNas, getFetchCount, isGoogleNewsFeed } from './rss.js';
 import { groupArticles, groupArticlesHybrid, HYBRID_EMBEDDING_MAX_N, scoreClusterHotness } from './grouping.js';
 import { hashArticleId } from './utils/hash.js';
 import { formatKstDisplay } from './utils/kstDisplay.js';
@@ -34,6 +34,10 @@ import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js
 const DECODE_ONLY_BUDGET = 45;
 // 수집하지 않는 시각의 속보 검색 1개(NAS 릴레이 실패 시 직접 요청까지 최대 2개) + 속보 푸시 알림 몫
 const BREAKING_REQUEST_RESERVE = 4;
+// 수집 실행에서 링크 변환에 쓸 수 있는 요청 = 50 - 수집에 실제로 쓴 수 - 속보 몫 - 여유 - (내보내기가 있으면 그 몫)
+const SUBREQUEST_LIMIT = 50;
+const SUBREQUEST_MARGIN = 3; // 리다이렉트 등 세지 못하는 요청
+const EXPORT_REQUEST_RESERVE = 3; // Apps Script 호출 + 리다이렉트
 import {
   verifyGoogleIdToken,
   upsertGoogleUser,
@@ -915,7 +919,8 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
 // ============================================================
 
 /** Cron 트리거: 구독자가 있는 모든 피드를 강제 수집해서 아카이브에 반영 (사람이 앱을 안 열어도 실행됨) */
-async function runScheduledArchive(env, { writeCache = false } = {}) {
+async function runScheduledArchive(env, { writeCache = false, exportAfter = false } = {}) {
+  const fetchesBefore = getFetchCount();
   // 이벤트 자동 피드를 일정에 맞춰 만들거나 검색어를 바꾼다. 실패해도 보통 수집은 계속한다
   let activeEventFeedIds = new Set();
   try {
@@ -998,9 +1003,12 @@ async function runScheduledArchive(env, { writeCache = false } = {}) {
   await recordFeedFetchResults(env.DB, fetchResults);
 
   // 새 기사 링크를 원문 주소로 조금씩 변환 (07시 시트 내보내기·CEO 기사 선정에서 원문을 직접 읽기 위함).
-  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집(구글 뉴스 피드는 재시도 포함 피드당 최대 2회, 매체 RSS는
-  // 20개당 1회)에 쓰고 남은 요청 수만큼만 쓴다. (일괄 변환이면 요청 1개에 15건이라 남은 요청 몇 개로도 수십 건을 처리한다)
-  const decodeBudget = Math.max(0, 40 - googleFeeds.length * 2 - Math.ceil(outletFeeds.length / 20));
+  // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집에 실제로 쓴 수를 빼고 남은 만큼만 쓴다 (일괄 변환이면 요청 1개에 15건).
+  // 예전엔 피드당 2회를 미리 잡아, 구글 뉴스 피드가 29개가 되자 변환 몫이 늘 0이었다 (2026-12-13)
+  const used = getFetchCount() - fetchesBefore;
+  const reserve = BREAKING_REQUEST_RESERVE + SUBREQUEST_MARGIN + (exportAfter ? EXPORT_REQUEST_RESERVE : 0);
+  const decodeBudget = Math.max(0, SUBREQUEST_LIMIT - used - reserve);
+  console.log('[cron] 수집 외부 요청:', used, '· 변환에 쓸 수 있는 요청:', decodeBudget);
   try {
     const r = await backfillOriginalLinks(env, decodeBudget);
     if (r.tried) console.log('[cron] 원문 링크 변환:', JSON.stringify(r));
@@ -1170,7 +1178,7 @@ export default {
         .then((r) => console.log('[cron] 긴급 속보:', JSON.stringify(r).slice(0, 300)))
         .catch((err) => console.log('[cron] 긴급 속보 확인 실패:', String(err?.message || err)));
     // 낮 내보내기 시각(dailyExport.js INTRADAY_EXPORT_HOURS_KST) — 그 시각의 원래 작업이 끝난 뒤 시트 내보내기를 한 번 더 한다
-    // (Today News 대시보드 예약 작업 12:00·16:30이 지난 12시간 기사를 시트에서 읽기 때문. 이미 있는 기사ID는 Apps Script가 건너뜀)
+    // (Today News 대시보드 예약 작업 12:30·16:30이 지난 12시간 기사를 시트에서 읽기 때문. 이미 있는 기사ID는 Apps Script가 건너뜀)
     const thenIntradayExport = (work) =>
       plan.intradayExport
         ? work
@@ -1197,7 +1205,7 @@ export default {
       // 06:30 KST — 수집(+원문 링크 변환) 후 지난 24시간 수집분을 구글 시트로 내보낸다 (07:00 대시보드 회차보다 먼저)
       ctx.waitUntil(
         thenBreaking(
-          runScheduledArchive(env, { writeCache: plan.rssCacheWrite })
+          runScheduledArchive(env, { writeCache: plan.rssCacheWrite, exportAfter: true })
             .then(() => sendDailyExport(env, { endMs: dailyExportEndMs(event.scheduledTime) })) // 이번 실행의 수집분까지
             .then((r) => console.log('[cron] 시트 내보내기:', JSON.stringify(r).slice(0, 300)))
             .catch((err) => console.log('[cron] 시트 내보내기 실패:', String(err?.message || err)))
@@ -1205,7 +1213,7 @@ export default {
       );
     } else {
       // 수집 (06:30~10:00 KST는 30분마다, 그 밖엔 시간대표의 수집 시각)
-      ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env, { writeCache: plan.rssCacheWrite }))));
+      ctx.waitUntil(thenBreaking(thenIntradayExport(runScheduledArchive(env, { writeCache: plan.rssCacheWrite, exportAfter: plan.intradayExport }))));
     }
   },
 };

@@ -38,7 +38,13 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// 이 isolate가 피드 수집에 보낸 외부 요청 수. 수집 실행이 끝난 뒤 남은 몫(실행당 50개)만큼 링크를 변환하는 데 쓴다.
+// 동시에 처리 중인 앱 요청의 몫이 섞이면 많게 세어져 변환을 덜 할 뿐이다.
+let fetchCount = 0;
+export const getFetchCount = () => fetchCount;
+
 async function fetchWithTimeout(url, options, timeoutMs) {
+  fetchCount++;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

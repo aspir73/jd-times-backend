@@ -31,9 +31,9 @@ export const BATCH_SIZE = 15;
 /** 한 번 실행에서 변환에 쓸 최대 시간 — 이 시간이 지나면 새 요청을 보내지 않는다 */
 const BACKFILL_DEADLINE_MS = 4 * 60 * 1000;
 
-/** 낮 시간 추가 내보내기 시각(KST 시, 정각 회차 — src/cronPlan.js) — Today News 대시보드 예약 작업(12:00·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
-// 2026-12-13: 11·16시에서 늘림. 회차(07:00·12:00·16:30) 직전에 몰아 넣으면 시트 보강(K~V)이 끝나지 않아, 나눠 넣는다
-export const INTRADAY_EXPORT_HOURS_KST = new Set([5, 9, 10, 11, 13, 15, 16, 21]);
+/** 낮 시간 추가 내보내기 시각(KST 시, 정각 회차 — src/cronPlan.js) — Today News 대시보드 예약 작업(12:30·16:30)이 읽을 새 기사를 시트에 미리 넣는다 */
+// 2026-12-13: 11·16시에서 늘림. 회차(07:00·12:30·16:30) 직전에 몰아 넣으면 시트 보강(K~V)이 끝나지 않아, 나눠 넣는다
+export const INTRADAY_EXPORT_HOURS_KST = new Set([5, 9, 10, 11, 12, 13, 15, 16, 21]);
 /** 낮 내보내기에서 원문 링크 변환을 기다려 주는 시간 — 이보다 오래된 기사는 변환이 안 됐어도 보낸다 */
 // 2026-12-09: 3시간 → 1시간. 내보내기 30분 전(10:30·15:30)에 변환을 돌리므로 대부분 이미 변환돼 있고, 못 한 행만 1시간 뒤엔 그냥 보낸다
 // (예전엔 3시간을 기다린 변환 안 된 행이 그대로 나가 16:00 묶음 원문 링크가 1%였다)
@@ -65,6 +65,9 @@ export async function backfillOriginalLinks(env, requestBudget, { batchSize = BA
       WHERE original_link IS NULL
         AND decode_attempts < ?
         AND first_seen_at >= datetime('now', '-26 hours')
+        -- 실패한 기사는 바로 다시 묻지 않는다: 수집 후 2시간·4시간이 지나야 다음 시도 (수집 직후 변환으로 30분마다 돌아서,
+        -- 구글이 잠깐 막으면 1~2시간 만에 3번을 다 써 버릴 수 있다)
+        AND first_seen_at <= datetime('now', '-' || (decode_attempts * 2) || ' hours')
         AND link LIKE 'https://news.google.com/%'
         AND feed_id IN (SELECT feed_id FROM user_feeds WHERE user_id = ?)
         AND (pub_date_epoch IS NULL OR pub_date_epoch = 0

@@ -122,7 +122,7 @@ test('export marks non-Google links as original and blanks a site-wide boilerpla
   assert.match(byId['a-in1'].summary, /AI 모델의 새로운 취약점/); // 진짜 요약은 유지
 });
 
-test('backfill decodes pending links, counts attempts, gives up after 3 failures', async () => {
+test('backfill decodes pending links, waits before retrying, gives up after 3 failures', async () => {
   const db = fakeD1();
   seed(db);
   db.sqlite.exec(`UPDATE archived_articles SET first_seen_at = datetime('now', '-1 hours')`);
@@ -146,7 +146,12 @@ test('backfill decodes pending links, counts attempts, gives up after 3 failures
     assert.equal(icon.original_link, null);
     const row = db.sqlite.prepare(`SELECT original_link, decode_attempts FROM archived_articles WHERE article_id='a-in1'`).get();
     assert.equal(row.original_link, 'https://news.example.com/2'); // 추적 파라미터 제거
-    await backfillOriginalLinks(env, 10);
+    // 실패한 기사는 바로 다시 묻지 않는다 (수집 후 2시간·4시간 간격)
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 10)), { tried: 0, decoded: 0 });
+    const age = (hours) => db.sqlite.exec(`UPDATE archived_articles SET first_seen_at = datetime('now', '-${hours} hours')`);
+    age(3);
+    assert.deepEqual(pickCounts(await backfillOriginalLinks(env, 10)), { tried: 2, decoded: 0 });
+    age(5);
     await backfillOriginalLinks(env, 10);
     const failed = db.sqlite.prepare(`SELECT original_link, decode_attempts FROM archived_articles WHERE article_id='a-in2'`).get();
     assert.deepEqual({ ...failed }, { original_link: null, decode_attempts: 3 });
