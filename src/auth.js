@@ -42,7 +42,7 @@ function bytesToBase64Url(bytes) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function sha256Hex(text) {
+export async function sha256Hex(text) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -209,7 +209,7 @@ export async function createSession(db, userId) {
   return { token, expiresAt };
 }
 
-function extractBearerToken(request) {
+export function extractBearerToken(request) {
   const header = request.headers.get('Authorization') || '';
   const match = /^Bearer\s+(.+)$/i.exec(header);
   return match ? match[1].trim() : null;

@@ -29,4 +29,5 @@ Cloudflare Worker + D1 + KV. 프론트엔드는 별도 저장소 `aspir73/jd-tim
 - Cron 문자열은 `wrangler.toml`과 `src/cronPlan.js`(`CRON`)에서 정확히 같아야 한다(테스트가 확인).
 - 매일 06:30 KST(21:30 UTC)에 수집 → 구글 시트 내보내기(`src/dailyExport.js`, Apps Script는 `apps-script/JDTimesExport.gs`). Apps Script를 고치면 사용자가 직접 "새 버전으로 배포"해야 반영된다. (07:00 KST 대시보드 회차보다 30분 먼저 끝내두기 위한 시각 — 바꾸려면 `src/cronPlan.js`의 `dailyExport` 조건을 바꿀 것.)
 - 하루 3번(07:00·12:30·16:30 KST) Claude 예약 작업이 시트를 읽어 "Today 대시보드" 탭(Top 10 등)과 "CEO 보고" 탭(같은 Top 10의 전략 인사이트, 분류 열 = '회차 HH:mm')에 행을 추가한다(이 저장소 코드는 바꾸지 않음, 메일 없음). 앱은 `/api/admin/today-dashboard`·`/api/admin/ceo-report`로 읽는다. 옛 07:00 CEO 선정 작업·메일은 2026-12-07 중단.
+- D1이 막혀도 보여야 하는 어드민 읽기 화면을 추가하면 `src/authFallback.js`의 `FALLBACK_PATHS`에도 넣는다.
 - 테스트: `npm test` (node:test).

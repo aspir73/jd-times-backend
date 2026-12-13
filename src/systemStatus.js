@@ -333,8 +333,10 @@ export async function getSystemStatus(env, { now = Date.now(), force = false } =
     env.DB.prepare(
       `SELECT id, title, rss_url, last_fetch_at, last_fetch_ok, last_fetch_error FROM feeds
         WHERE id IN (SELECT feed_id FROM user_feeds)`
-    ).all(),
-    readArchiveStats(env, now),
+    )
+      .all()
+      .catch(() => ({ results: [] })), // D1이 막혀도 상태·사용량 화면은 보여 준다 (오류는 위 d1Probe가 알림)
+    readArchiveStats(env, now).catch(() => ({ archiveRes: {}, decodeRes: {}, hourlyRes: {} })),
   ]);
 
   // 24시간을 시간 단위로 채워 공백(수집 안 된 시간)이 보이게 한다 (시각은 KST)
