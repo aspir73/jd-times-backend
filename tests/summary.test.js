@@ -51,6 +51,7 @@ test('backfill stores the relay summary; re-collection with an empty RSS summary
   const realFetch = globalThis.fetch;
   let askedSummary;
   globalThis.fetch = async (url) => {
+    if (new URL(url).pathname === '/decode-batch') return new Response('not found', { status: 404 }); // 예전 릴레이: 1건씩
     askedSummary = new URL(url).searchParams.get('summary');
     return Response.json({ url: 'https://news.example.com/1', summary: '금융위원회가 AI 에이전트 결제 실증을 내년부터 시작한다.' });
   };

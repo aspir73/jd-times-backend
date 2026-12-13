@@ -132,6 +132,7 @@ test('backfill decodes pending links, waits before retrying, gives up after 3 fa
   const realFetch = globalThis.fetch;
   // NAS 릴레이 흉내: CBMi3 은 항상 실패, 나머지는 원문 주소 반환
   globalThis.fetch = async (url) => {
+    if (new URL(url).pathname === '/decode-batch') return new Response('not found', { status: 404 }); // 예전 릴레이: 1건씩
     const target = new URL(url).searchParams.get('url');
     if (target.includes('CBMi3')) return new Response('fail', { status: 502 });
     // 릴레이가 기사 대신 아이콘 이미지 주소를 주는 경우 → 실패로 처리돼야 함
@@ -173,6 +174,7 @@ test('backfill only targets fresh articles from the export user feeds collected 
   const asked = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
+    if (new URL(url).pathname === '/decode-batch') return new Response('not found', { status: 404 }); // 예전 릴레이: 1건씩
     const n = new URL(url).searchParams.get('url').match(/CBMi(\d+)/)[1];
     asked.push(n);
     return Response.json({ url: `https://news.example.com/${n}` });
@@ -307,4 +309,44 @@ test('06:30 export includes articles collected in the same run (cut at export ti
   const ids = async (endMs) => (await getDailyExportRows(db, { userId: 1, endMs })).map((r) => r.id);
   assert.deepEqual(await ids(sched), []); // 예전: 빠짐
   assert.deepEqual(await ids(end), ['nv1']);
+});
+
+test('backfill does not count attempts when the relay is down from the first batch', async () => {
+  const db = fakeD1();
+  seed(db);
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, pub_date_epoch = NULL, first_seen_at = datetime('now', '-1 hours')`);
+  const realFetch = globalThis.fetch;
+  const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
+  try {
+    for (const down of [() => new Response('tunnel down', { status: 530 }), () => Promise.reject(new TypeError('fetch failed'))]) {
+      let n = 0;
+      globalThis.fetch = async () => (n++, down());
+      const r = await backfillOriginalLinks(env, 5, { batchSize: 2 });
+      assert.deepEqual({ ...r }, { tried: 0, decoded: 0, requests: 1, batch: false });
+      assert.equal(n, 1);
+    }
+    const attempted = db.sqlite.prepare('SELECT COUNT(*) c FROM archived_articles WHERE decode_attempts > 0').get();
+    assert.equal(attempted.c, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('backfill falls back to single requests only for an old relay without the batch endpoint (404)', async () => {
+  const db = fakeD1();
+  seed(db);
+  db.sqlite.exec(`UPDATE archived_articles SET original_link = NULL, pub_date_epoch = NULL, first_seen_at = datetime('now', '-1 hours')`);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === '/decode-batch') return new Response('not found', { status: 404 });
+    return Response.json({ url: `https://news.example.com/${u.searchParams.get('url').match(/CBMi(\d+)/)[1]}` });
+  };
+  const env = { DB: db, RSS_CACHE: { get: async () => 'https://relay.example/decode' } };
+  try {
+    const r = await backfillOriginalLinks(env, 10, { batchSize: 2 });
+    assert.deepEqual({ ...r }, { tried: 4, decoded: 4, requests: 5, batch: false });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

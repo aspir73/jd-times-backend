@@ -108,13 +108,12 @@ export async function backfillOriginalLinks(env, requestBudget, { batchSize = BA
       const rows = results.slice(next, next + batchSize);
       requests++;
       const decoded = await decodeGoogleNewsBatchViaNas(rows.map((r) => r.link), env);
-      if (!decoded) {
-        if (batchMode === null) {
-          batchMode = false; // 예전 릴레이 → 아래에서 1건씩
-          continue;
-        }
-        break; // 일괄 변환이 되던 릴레이가 이번에 실패(터널 끊김 등) → 기사 탓이 아니므로 시도 횟수를 올리지 않고 멈춤
+      if (decoded === 'UNSUPPORTED' && batchMode === null) {
+        batchMode = false; // 예전 릴레이 → 아래에서 1건씩
+        continue;
       }
+      // NAS·터널 장애(첫 묶음 포함) → 기사 탓이 아니므로 시도 횟수를 올리지 않고 멈춘다 (다음 실행에 다시)
+      if (!Array.isArray(decoded)) break;
       batchMode = true;
       next += rows.length;
       await save(rows, decoded);
