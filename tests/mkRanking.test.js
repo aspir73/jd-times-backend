@@ -34,3 +34,9 @@ test('MK ranking URL and IT Chosun RSS are accepted; naive dates are KST', () =>
   const xml = '<rss><channel><item><title>t</title><link>https://it.chosun.com/a</link><pubDate>2026-12-13 17:29:02</pubDate></item></channel></rss>';
   assert.equal(parseOutletFeed(xml, { now: Date.parse('2026-12-13T12:00:00Z') })[0].pubDate, '2026-12-13T08:29:02.000Z');
 });
+
+test('전자신문·데일리시큐 RSS 주소를 허용한다', async () => {
+  const { isAllowedOutletUrl } = await import('../nas-decode-server/server.js');
+  assert.equal(isAllowedOutletUrl('https://rss.etnews.com/Section901.xml'), true);
+  assert.equal(isAllowedOutletUrl('https://www.dailysecu.com/rss/allArticle.xml'), true);
+});

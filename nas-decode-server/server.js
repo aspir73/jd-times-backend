@@ -524,6 +524,8 @@ const OUTLET_RSS_DOMAINS = [
   'samsung.com',
   'wishket.com', // 요즘IT (yozm.wishket.com) — 2026-12-05 IT 커뮤니티 피드
   'it.chosun.com', // IT조선 전체기사 RSS (2026-12-13)
+  'etnews.com', // 전자신문 '오늘의 뉴스' RSS (2026-12-14)
+  'dailysecu.com', // 데일리시큐 전체기사 RSS (2026-12-14)
   'clien.net', // 게시판 목록 HTML만 (CLIEN_NEWS_BOARD_URL) — 아래 클리앙 처리 참고
 ];
 const OUTLET_BATCH_MAX_URLS = 20;
