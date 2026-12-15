@@ -1,10 +1,12 @@
 /**
  * JD Times 기사 보강 (Apps Script + Gemini 무료 등급) — 초안, 2026-12-12
  *
- * 월별 탭(YYYY-MM)의 빈 열 K~V에 행마다 보강 정보를 채운다. A~J(Worker 내보내기)와 행 수는 절대 건드리지 않는다.
+ * 월별 탭(YYYY-MM)의 빈 열 K~W에 행마다 보강 정보를 채운다. A~J(Worker 내보내기)와 행 수는 절대 건드리지 않는다.
  *   K 처리시각 | L 핵심 한 줄 | M 대상 기업 | N 전략 주제 | O 신호 유형 | P 기사 유형 | Q 자사 관련도
- *   R 제품·이벤트 | S 출시 단계 | T 사건 키 | U 원문 상태 | V 3줄 요약
+ *   R 제품·이벤트 | S 출시 단계 | T 사건 키 | U 원문 상태 | V 3줄 요약 | W 원문 품질
  *   (U의 값: 안 엶 / 읽음 / 실패 / 유료 / 오류 / ID없음 / 재시도 — 재시도는 enrichRedoBadRows가 표시해 원문을 다시 열 행)
+ *   (W 원문 품질 (2026-12-15 추가, 원문을 연 행만): 충실 / 부실(제목 되풀이·구체적 사실 거의 없음·본문 500자 미만) / 광고 위주 / 유료 / 열기 실패.
+ *    비어 있으면 아직 안 열었거나 W 추가 전의 행이라 아무것도 말해 주지 않는다. 선정 예약 작업이 W로 부실·광고 위주·유료 기사를 먼저 거른다)
  *   (전략 수립용 센싱: 주제 · 기업 · 신호 유형 · 일정(제품·이벤트·출시 단계)을 각각 별도 열로 두어 기업별·주제별·일정별로 집계할 수 있게 한다)
  *
  * 처리 방식
@@ -59,9 +61,9 @@ const ENRICH = {
   OWN_NAME: '삼성전자',      // 자사(전략 수립 주체) — 자사 관련도 기준
   OWN_FOCUS: '스마트홈·홈AI·가전·IoT·클라우드',
   OWN: '삼성전자: 삼성전자, 삼성, Samsung, SmartThings, 스마트싱스, re:갤럭시(?!\\s?코퍼레이션), Galaxy, Galaxy XR, Bespoke, 비스포크',
-  HEADERS: ['처리시각', '핵심 한 줄', '대상 기업', '전략 주제', '신호 유형', '기사 유형', '자사 관련도', '제품·이벤트', '출시 단계', '사건 키', '원문 상태', '3줄 요약'],
+  HEADERS: ['처리시각', '핵심 한 줄', '대상 기업', '전략 주제', '신호 유형', '기사 유형', '자사 관련도', '제품·이벤트', '출시 단계', '사건 키', '원문 상태', '3줄 요약', '원문 품질'],
   // 열 위치 (K를 0으로)
-  COL: { TIME: 0, ONE: 1, COMP: 2, THEME: 3, SIGNAL: 4, TYPE: 5, REL: 6, PRODUCT: 7, STAGE: 8, KEY: 9, STATUS: 10, BULLETS: 11 },
+  COL: { TIME: 0, ONE: 1, COMP: 2, THEME: 3, SIGNAL: 4, TYPE: 5, REL: 6, PRODUCT: 7, STAGE: 8, KEY: 9, STATUS: 10, BULLETS: 11, QUALITY: 12 },
   FIRST_COL: 11,            // K
   TZ: 'Asia/Seoul',
   DEFAULT_MODEL: 'gemini-3.5-flash-lite',
@@ -75,6 +77,8 @@ const ENRICH = {
   STAGE1_RESERVE: 0.3,      // 하루 한도 중 1단계용으로 남겨 두는 비율
   BODY_MIN_REL: 2,          // 요약이 멀쩡해도 자사 관련도가 이 값 이상이면 원문을 열어 3줄 요약을 쓴다
   BODY_CHARS: 4000,         // Gemini에 보내는 본문 최대 글자 수
+  BODY_THIN_CHARS: 500,     // 읽은 본문이 이보다 짧으면 W(원문 품질)를 '부실'로 적는다
+  QUALITIES: ['충실', '부실', '광고 위주'], // 모델이 본문을 읽고 고르는 값 (W에는 유료·열기 실패도 코드가 적는다)
   RECENT_KEYS: 100,         // 같은 사건 판단용으로 함께 보내는 최근 사건 키 수
   BACKFILL_HOURS: 48,       // 원문 읽기 보충: 수집일시(A)가 이 시간 안인 행만 다시 본다
   BACKFILL_SCAN_ROWS: 4000, // 원문 읽기 보충: 탭 끝에서 거꾸로 훑는 최대 행 수
@@ -134,7 +138,7 @@ function enrichSetup() {
 /**
  * 12-13 전에 '비IT'로 잘못 처리된 이벤트 레이더 행을 찾아 다시 처리하게 만든다.
  *  1) enrichRedoEventRadarPreview — 대상 행 수와 예시만 로그에 남기고 아무것도 바꾸지 않는다. 먼저 실행해서 확인한다.
- *  2) enrichRedoEventRadar — 대상 행의 K~V(처리시각~3줄 요약)만 비우고 포인터를 되돌린다. 다음 10분 트리거가 새 행처럼 다시 분류한다.
+ *  2) enrichRedoEventRadar — 대상 행의 K~W(처리시각~3줄 요약)만 비우고 포인터를 되돌린다. 다음 10분 트리거가 새 행처럼 다시 분류한다.
  * 대상 = 카테고리가 '이벤트 레이더'로 시작 + 전략 주제가 '비IT' + L열·U열·V열이 비어 있는 행 (ENRICH_START_FROM 이후 수집분).
  * 다른 열(A~J)과 다른 행은 건드리지 않는다. 한 번 다시 처리한 행은 대상이 아니므로 여러 번 실행해도 안전하다.
  */
@@ -159,7 +163,7 @@ function redoEventRadar_(apply) {
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) return;
     const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
-    const v = sheet.getRange(2, 1, lastRow - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+    const v = sheet.getRange(2, 1, lastRow - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~W
     const rows = [];
     v.forEach(function (r, i) {
       if (/^이벤트 레이더/.test(String(r[3] || '')) && r[C] && r[C + ENRICH.COL.THEME] === '비IT'
@@ -183,8 +187,8 @@ function redoEventRadar_(apply) {
  *  1) enrichRedoBadRowsPreview — 대상 행 수와 예시만 로그에 남기고 아무것도 바꾸지 않는다. 먼저 실행해서 확인한다.
  *  2) enrichRedoBadRows — 대상 행만 바꾼다. 이후 10분 트리거가 이어서 처리한다.
  * 대상 (ENRICH_START_FROM 이후 수집분, A~J와 다른 행은 건드리지 않음)
- *  ① 사건 키가 기사와 무관한 행 → K~V를 비우고 새 행처럼 다시 분류
- *  ② 예전 추출 방식이 본문 대신 다른 글을 읽은 '읽음' 행 → K~V를 비우고 다시 분류 (원문을 다시 받아 비교해서 고른다)
+ *  ① 사건 키가 기사와 무관한 행 → K~W를 비우고 새 행처럼 다시 분류
+ *  ② 예전 추출 방식이 본문 대신 다른 글을 읽은 '읽음' 행 → K~W를 비우고 다시 분류 (원문을 다시 받아 비교해서 고른다)
  *  ③ 원문 읽기 '실패' 행 → 원문 상태만 '재시도'로 바꿔 원문 읽기 보충이 U·V를 다시 채운다 (K~T는 그대로)
  */
 function enrichRedoBadRowsPreview() { redoBadRows_(false); }
@@ -209,7 +213,7 @@ function redoBadRows_(apply) {
       const sheet = ss.getSheetByName(tab);
       if (!sheet || sheet.getLastRow() < 2) return;
       const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
-      const v = sheet.getRange(2, 1, sheet.getLastRow() - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+      const v = sheet.getRange(2, 1, sheet.getLastRow() - 1, C + ENRICH.HEADERS.length).getDisplayValues(); // A~W
       const recent = []; const redo = {}; const read = []; const retry = [];
       let badKeys = 0;
       v.forEach(function (r, i) {
@@ -261,7 +265,7 @@ function redoBadRows_(apply) {
   }
 }
 
-/** 이어지는 행끼리 묶어서 K~V만 비운다 */
+/** 이어지는 행끼리 묶어서 K~W만 비운다 */
 function clearEnrichRows_(sheet, rows) {
   let i = 0;
   while (i < rows.length) {
@@ -462,7 +466,7 @@ function enrichTab_(sheet, props, started, stats, quota) {
         let key = mergeKey_(String(a.event_key || '').slice(0, 60), recent);
         if (key && !keySupported_(key, rows[i], a, recent)) { key = ''; stats.badKey = (stats.badKey || 0) + 1; }
         const bullets = (cand(id) && status[id] === '읽음') ? checkedBullets_(a.bullets, itemOf[id].title + ' ' + bodies[id], stats) : '';
-        out[i] = resultOut_(nowStr, a, key, status[id] || '안 엶', bullets);
+        out[i] = resultOut_(nowStr, a, key, status[id] || '안 엶', bullets, qualityOf_(status[id], a, bodies[id]));
         if (key && bullets) addRep_(recent.reps, key, rows[i][0]);
         out[i][ENRICH.COL.COMP] = fixCompanies_(out[i][ENRICH.COL.COMP], out[i][ENRICH.COL.THEME], rows[i], status[id] === '읽음', matchRivals);
         if (out[i][ENRICH.COL.BULLETS]) stats.bullets = (stats.bullets || 0) + 1;
@@ -481,7 +485,7 @@ function enrichTab_(sheet, props, started, stats, quota) {
 
 /**
  * 원문 읽기 보충 (2026-12-13 추가). 이미 처리된 행 중 원문을 열지 못한 후보 기사(U='안 엶', V 비어 있음)만 골라
- * 원문을 열고 2단계로 다시 물어 U(원문 상태)와 V(3줄 요약) 두 칸만 채운다. K~T와 A~J는 건드리지 않는다.
+ * 원문을 열고 2단계로 다시 물어 U(원문 상태)·V(3줄 요약)·W(원문 품질) 세 칸만 채운다. K~T와 A~J는 건드리지 않는다.
  * 새 행이 남아 있으면(포인터가 끝에 닿지 않았으면) 하지 않는다. 스크립트 속성 ENRICH_BACKFILL=off 로 끈다.
  */
 function backfillBodies_(sheet, props, started, stats, quota) {
@@ -495,7 +499,7 @@ function backfillBodies_(sheet, props, started, stats, quota) {
   if (budget <= 0 || !quota.canSpendOnBodies()) return;
 
   const from = Math.max(2, lastRow - ENRICH.BACKFILL_SCAN_ROWS + 1);
-  const v = sheet.getRange(from, 1, lastRow - from + 1, 10 + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+  const v = sheet.getRange(from, 1, lastRow - from + 1, 10 + ENRICH.HEADERS.length).getDisplayValues(); // A~W
   const since = Utilities.formatDate(new Date(Date.now() - ENRICH.BACKFILL_HOURS * 3600 * 1000), ENRICH.TZ, 'yyyy-MM-dd HH:mm');
   const matchRivals = buildRivalMatcher_(props);
   const matchOwn = buildMatcher_(ENRICH.OWN);
@@ -514,7 +518,7 @@ function backfillBodies_(sheet, props, started, stats, quota) {
     chunk.forEach(function (i, k) {
       const it = toItem_(v[i], matchRivals, matchOwn); itemOf[it.id] = it;
       if (pages[k]) { bodies[it.id] = pages[k]; withBody.push(Object.assign({}, it, { body: pages[k] })); }
-      else result[it.id] = ['실패', ''];
+      else result[it.id] = ['실패', '', '열기 실패'];
     });
     if (withBody.length) {
       let res2 = {};
@@ -526,10 +530,10 @@ function backfillBodies_(sheet, props, started, stats, quota) {
       }
       withBody.forEach(function (it) {
         const a = res2[it.id];
-        if (!a) { result[it.id] = ['실패', '']; return; } // 다시 고르지 않게 실패로 둔다
-        if (a.paywall) { result[it.id] = ['유료', '']; stats.paywall++; return; }
+        if (!a) { result[it.id] = ['실패', '', '']; return; } // 다시 고르지 않게 실패로 둔다
+        if (a.paywall) { result[it.id] = ['유료', '', '유료']; stats.paywall++; return; }
         stats.read++;
-        result[it.id] = ['읽음', isCandidate_(a, itemOf[it.id], matchRivals, matchOwn) ? checkedBullets_(a.bullets, it.title + ' ' + bodies[it.id], stats) : ''];
+        result[it.id] = ['읽음', isCandidate_(a, itemOf[it.id], matchRivals, matchOwn) ? checkedBullets_(a.bullets, it.title + ' ' + bodies[it.id], stats) : '', qualityOf_('읽음', a, bodies[it.id])];
       });
     }
     chunk.forEach(function (i) {
@@ -538,7 +542,7 @@ function backfillBodies_(sheet, props, started, stats, quota) {
       // 쓰기 직전에 기사ID와 U·V를 다시 읽어, 행이 바뀌었거나 그사이 채워졌으면 건너뛴다
       const now = sheet.getRange(row, 10, 1, 13).getDisplayValues()[0]; // J~V
       if (String(now[0]) !== String(id) || (now[11] !== '안 엶' && now[11] !== '재시도') || now[12]) return;
-      sheet.getRange(row, ENRICH.FIRST_COL + ENRICH.COL.STATUS, 1, 2).setNumberFormat('@').setValues([r]);
+      sheet.getRange(row, ENRICH.FIRST_COL + ENRICH.COL.STATUS, 1, 3).setNumberFormat('@').setValues([r]); // U·V·W
       stats.backfilled = (stats.backfilled || 0) + 1;
       if (r[1]) stats.bullets = (stats.bullets || 0) + 1;
       if (r[0] === '실패') stats.failed++;
@@ -725,7 +729,7 @@ function loadRecentKeys_(sheet, next) {
   const out = []; out.reps = {};
   if (next <= from) return out;
   const C = ENRICH.FIRST_COL - 1; // K의 0-기준 위치
-  const v = sheet.getRange(from, 1, next - from, C + ENRICH.HEADERS.length).getDisplayValues(); // A~V
+  const v = sheet.getRange(from, 1, next - from, C + ENRICH.HEADERS.length).getDisplayValues(); // A~W
   const seen = {};
   for (let i = v.length - 1; i >= 0; i--) {
     const key = v[i][C + ENRICH.COL.KEY];
@@ -738,7 +742,7 @@ function loadRecentKeys_(sheet, next) {
   return out;
 }
 
-/** 빈 출력 행 (K~V). overrides는 열 이름 → 값 */
+/** 빈 출력 행 (K~W). overrides는 열 이름 → 값 */
 function blankOut_(nowStr, overrides) {
   const row = ENRICH.HEADERS.map(function () { return ''; });
   if (nowStr) row[ENRICH.COL.TIME] = nowStr;
@@ -746,8 +750,23 @@ function blankOut_(nowStr, overrides) {
   return row;
 }
 
-/** Gemini 결과 → K~V 출력 행. 정해진 값 밖의 분류·유형은 비운다 */
-function resultOut_(nowStr, a, key, status, bullets) {
+/**
+ * W(원문 품질) 값. 원문을 열지 않았으면 ''(안 엶·오류 등), 유료면 '유료', 페이지를 못 받았으면 '열기 실패'.
+ * 읽은 행은 모델의 body_quality(충실·부실·광고 위주)를 쓰되, 본문이 짧으면 모델 답과 상관없이 '부실'.
+ * 모델이 값을 안 줬고 본문이 충분히 길면 '' (판정 없음)로 둔다 — 근거 없이 '충실'로 적지 않는다.
+ */
+function qualityOf_(status, a, body) {
+  if (status === '유료') return '유료';
+  if (status === '실패') return body ? '' : '열기 실패'; // 모델 호출만 실패한 행(본문은 받음)은 판정 없음
+  if (status !== '읽음') return '';
+  const q = a && ENRICH.QUALITIES.indexOf(a.body_quality) >= 0 ? a.body_quality : '';
+  if (q === '광고 위주') return q;
+  if (String(body || '').length < ENRICH.BODY_THIN_CHARS) return '부실';
+  return q;
+}
+
+/** Gemini 결과 → K~W 출력 행. 정해진 값 밖의 분류·유형은 비운다 */
+function resultOut_(nowStr, a, key, status, bullets, quality) {
   const pick = function (v, list, fallback) { return list.indexOf(v) >= 0 ? v : fallback; };
   const stage = pick(a.stage, ENRICH.STAGES, '해당 없음');
   return blankOut_(nowStr, {
@@ -762,6 +781,7 @@ function resultOut_(nowStr, a, key, status, bullets) {
     KEY: key,
     STATUS: status,
     BULLETS: bullets,
+    QUALITY: quality || '',
   });
 }
 
@@ -1010,7 +1030,7 @@ function stage1Prompt_(items, recent, rivalNames) {
 }
 
 function stage2Prompt_(items, recent, rivalNames) {
-  return enrichRules_(true) + rivalText_(rivalNames) + '\n- paywall: 본문이 유료 구독·로그인 벽 뒤에 있어 앞부분만 보이면 true.\n본문을 읽고 판단한다.\n\n[최근 사건 키]\n' +
+  return enrichRules_(true) + rivalText_(rivalNames) + '\n- paywall: 본문이 유료 구독·로그인 벽 뒤에 있어 앞부분만 보이면 true.\n- body_quality: 본문을 읽고 다음 중 하나. 충실(사건의 구체적 사실·수치·발언·출처가 본문에 있다) | 부실(제목·리드만 되풀이하거나 구체적 사실이 거의 없는 짧은 글, 보도자료 한두 줄 요약) | 광고 위주(본문보다 광고·상품 안내·관련 기사 링크·구독 안내 문구가 대부분).\n본문을 읽고 판단한다.\n\n[최근 사건 키]\n' +
     recentText_(recent) + '\n\n[기사 목록 — 본문 포함]\n' +
     JSON.stringify(items.map(function (it) { return { id: it.id, source: it.source, title: it.title, rivals: it.rivals, own: it.own, body: it.body }; }));
 }
@@ -1026,12 +1046,15 @@ function askGemini_(apiKey, model, prompt, n, withPaywall, quota) {
     bullets: { type: 'ARRAY', items: { type: 'STRING' } },
   };
   const required = ['id', 'one_line', 'companies', 'theme', 'signal', 'type', 'relevance', 'product_event', 'stage', 'event_key', 'bullets'];
-  if (withPaywall) { props.paywall = { type: 'BOOLEAN' }; required.push('paywall'); }
+  if (withPaywall) {
+    props.paywall = { type: 'BOOLEAN' }; required.push('paywall');
+    props.body_quality = { type: 'STRING', enum: ENRICH.QUALITIES }; required.push('body_quality');
+  }
   const body = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
       temperature: 0.1,
-      maxOutputTokens: 1024 + n * (withPaywall ? 520 : 380), // 1단계는 요약이 없어 짧다
+      maxOutputTokens: 1024 + n * (withPaywall ? 540 : 380), // 1단계는 요약이 없어 짧다
       responseMimeType: 'application/json',
       responseSchema: { type: 'ARRAY', items: { type: 'OBJECT', properties: props, required: required } },
     },
@@ -1117,7 +1140,7 @@ function handleFailure_(props, tab, row, err) {
   return n >= 3;
 }
 
-/** 쓰기 직전에 기사ID를 다시 읽어 확인하고, K~V만 쓴다. 이미 처리된 행(null)은 그대로 둔다 */
+/** 쓰기 직전에 기사ID를 다시 읽어 확인하고, K~W만 쓴다. 이미 처리된 행(null)은 그대로 둔다 */
 function writeBlock_(sheet, startRow, rows, out) {
   const ids = sheet.getRange(startRow, 10, rows.length, 1).getDisplayValues();
   for (let i = 0; i < rows.length; i++) if (String(ids[i][0]) !== String(rows[i][9])) return false;
