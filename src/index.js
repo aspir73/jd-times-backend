@@ -10,6 +10,7 @@ import { CRON, planCronRun } from './cronPlan.js';
 import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
 import { getTodayDashboard, stripInsights } from './todayDashboard.js';
+import { PERMISSION_DEFS, getMemberPermissions, permissionsFor, setMemberPermissions } from './memberPermissions.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
 import {
   addEvent,
@@ -222,7 +223,7 @@ async function handleGoogleLogin(request, env) {
 
   const user = await upsertGoogleUser(env.DB, claims, env);
   const { token, expiresAt } = await createSession(env.DB, user.id);
-  return json({ token, expiresAt, user: publicUser(user) });
+  return json({ token, expiresAt, user: { ...publicUser(user), permissions: await permissionsFor(env, user) } });
 }
 
 // ============================================================
@@ -770,10 +771,10 @@ async function getBreakingWithShortId(env) {
 }
 
 /** 회원용 Today 대시보드: 어드민과 같은 시트 내용이지만 전략 인사이트는 빼고, 내 스크랩 자동 담기·강제 새로고침은 없다 */
-async function handleMemberTodayDashboard(env, ctx) {
+async function handleMemberTodayDashboard(env, ctx, perms) {
   try {
     const data = await getTodayDashboard(env, { force: false, ctx });
-    return json({ ...stripInsights(data), breaking: await getBreakingWithShortId(env).catch(() => null) });
+    return json({ ...stripInsights(data), breaking: perms.breakingPush ? await getBreakingWithShortId(env).catch(() => null) : null });
   } catch (err) {
     if (err instanceof CeoReportError) {
       return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
@@ -861,6 +862,15 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
   if (memberFeedMatch && method === 'PUT') {
     const body = await readJson(request);
     return json(await setMemberVisible(env, memberFeedMatch[1], body?.visible !== false));
+  }
+  // 회원 기능 권한 설정 (체크박스): GET → { permissions, defs }, PUT { feeds?, copyTop?, breakingPush?, scraps? }
+  if (pathname === '/api/admin/member-permissions' && method === 'GET') {
+    return json({ permissions: await getMemberPermissions(env), defs: PERMISSION_DEFS });
+  }
+  if (pathname === '/api/admin/member-permissions' && method === 'PUT') {
+    const body = await readJson(request);
+    if (!body || typeof body !== 'object') return json({ error: 'INVALID_JSON_BODY' }, 400);
+    return json({ permissions: await setMemberPermissions(env, body), defs: PERMISSION_DEFS });
   }
   if (pathname === '/api/admin/breaking' && method === 'GET') {
     return json({ breaking: await getBreakingWithShortId(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
@@ -1059,8 +1069,12 @@ async function routeUser(request, env, ctx, user, pathname) {
     return handleGetRss(request, env, ctx, user);
   }
   // 회원도 쓰는 홈 화면 데이터·긴급 속보·속보 푸시 알림 (2026-12-15 사용자 요청: 회원 첫 화면 = 브리핑·꼭 볼 기사·분야별 뉴스, 속보 알림은 어드민과 동일)
+  const perms = await permissionsFor(env, user);
   if (pathname === '/api/today-dashboard' && method === 'GET') {
-    return handleMemberTodayDashboard(env, ctx);
+    return handleMemberTodayDashboard(env, ctx, perms);
+  }
+  if (pathname === '/api/breaking' || pathname.startsWith('/api/push/')) {
+    if (!perms.breakingPush) return json({ error: 'FEATURE_DISABLED' }, 403);
   }
   if (pathname === '/api/breaking' && method === 'GET') {
     return json({ breaking: await getBreakingWithShortId(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
@@ -1088,10 +1102,10 @@ async function routeUser(request, env, ctx, user, pathname) {
   }
   if (pathname === '/api/feeds' && method === 'GET') {
     const category = new URL(request.url).searchParams.get('category');
-    return json({ feeds: await getVisibleFeeds(env, user, category), canManageFeeds: user.role === 'admin' });
+    return json({ feeds: await getVisibleFeeds(env, user, category), canManageFeeds: user.role === 'admin' || (await getMemberPermissions(env)).feeds });
   }
   // 피드 추가·수정·삭제는 어드민만 (2026-12-08 사용자 요청 — 회원은 어드민이 설정한 피드의 뉴스만 봄)
-  if ((pathname === '/api/feeds' || /^\/api\/feeds\/\d+$/.test(pathname)) && method !== 'GET' && user.role !== 'admin') {
+  if ((pathname === '/api/feeds' || /^\/api\/feeds\/\d+$/.test(pathname)) && method !== 'GET' && user.role !== 'admin' && !(await getMemberPermissions(env)).feeds) {
     return json({ error: 'FEEDS_ADMIN_ONLY' }, 403);
   }
   if (pathname === '/api/feeds' && method === 'POST') {
@@ -1105,6 +1119,9 @@ async function routeUser(request, env, ctx, user, pathname) {
     if (method === 'DELETE') return deleteFeedForUser(env, user.id, feedId);
   }
 
+  if (pathname.startsWith('/api/picks') && !(await permissionsFor(env, user)).scraps) {
+    return json({ error: 'FEATURE_DISABLED' }, 403);
+  }
   if (pathname === '/api/picks/reorder' && method === 'PATCH') {
     return handleReorderPicks(request, env, user);
   }
@@ -1166,7 +1183,7 @@ export default {
       if (!user) return json({ error: 'LOGIN_REQUIRED' }, 401);
 
       if (pathname === '/api/auth/me' && request.method === 'GET') {
-        return json({ user: publicUser(user) });
+        return json({ user: { ...publicUser(user), permissions: await permissionsFor(env, user) } });
       }
       if (pathname === '/api/auth/logout' && request.method === 'POST') {
         await deleteFallbackUser(request, env);
