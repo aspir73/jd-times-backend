@@ -64,21 +64,32 @@ export function isBotUserAgent(ua) {
 }
 
 /** 클릭 1건 기록 (D1 쓰기 1행). 실패해도 이동에는 영향 없게 호출하는 쪽에서 catch한다. */
-export async function recordClick(env, articleId, ua) {
+export async function recordClick(env, articleId, ua, run = null) {
   await env.DB.prepare('INSERT INTO short_link_clicks (article_id, is_bot, ua) VALUES (?, ?, ?)')
-    .bind(articleId, isBotUserAgent(ua) ? 1 : 0, String(ua || '').slice(0, 120))
+    .bind(articleId, isBotUserAgent(ua) ? 1 : 0, packUa(ua, run))
     .run();
+}
+
+// 어느 회차 메시지에서 열렸는지(2026-12-15): 링크 끝의 ?r=0700|1230|1630. 새 컬럼(D1 변경) 없이 ua 칸 끝에 '|r=0700'으로 붙여 둔다.
+// 같은 기사·같은 ua·같은 회차끼리만 10초 묶음이 적용되고, 회차 표시가 없는 예전 클릭은 그대로 둔다.
+const RUN_PARAM = /^[0-9]{4}$/;
+export function parseRunParam(value) {
+  return RUN_PARAM.test(String(value || '')) ? String(value) : null;
+}
+export function packUa(ua, run) {
+  const base = String(ua || '').slice(0, run ? 100 : 120);
+  return run ? `${base}|r=${run}` : base;
 }
 
 // 메신저가 대화방 참여자 수만큼 같은 순간에 미리보기를 열어 클릭 수가 부풀려진다 (2026-12-10: 사내 메신저가 같은 초에 12번).
 // 같은 기사·같은 User-Agent가 REPEAT_SECONDS 안에 이어지면 1번으로 센다. 원본 행은 지우지 않고 집계할 때만 묶는다.
 const REPEAT_SECONDS = 10;
 const COLLAPSED_CLICKS = `WITH ordered AS (
-  SELECT article_id, clicked_at, is_bot,
+  SELECT article_id, clicked_at, is_bot, ua,
          LAG(clicked_at) OVER (PARTITION BY article_id, ua ORDER BY clicked_at, id) AS prev
     FROM short_link_clicks WHERE clicked_at >= datetime('now', ?)
 ), clicks AS (
-  SELECT article_id, clicked_at, is_bot FROM ordered
+  SELECT article_id, clicked_at, is_bot, ua FROM ordered
    WHERE prev IS NULL OR CAST(strftime('%s', clicked_at) AS INTEGER) - CAST(strftime('%s', prev) AS INTEGER) > ${REPEAT_SECONDS}
 )`;
 
@@ -110,11 +121,22 @@ export async function getClickStats(env, { days = 7, limit = 50 } = {}) {
   )
     .bind(`-${d} days`)
     .all();
+  // 회차별(KST 날짜 × 회차) 클릭 수 — 공유 메시지의 ?r= 표시가 있는 클릭만
+  const { results: byRun } = await env.DB.prepare(
+    `${COLLAPSED_CLICKS}
+     SELECT date(clicked_at, '+9 hours') AS day, substr(ua, instr(ua, '|r=') + 3, 4) AS run,
+            SUM(CASE WHEN is_bot = 0 THEN 1 ELSE 0 END) AS human_clicks,
+            SUM(CASE WHEN is_bot = 1 THEN 1 ELSE 0 END) AS bot_clicks
+       FROM clicks WHERE instr(ua, '|r=') > 0
+      GROUP BY day, run ORDER BY day DESC, run`
+  )
+    .bind(`-${d} days`)
+    .all();
   const totals = (daily || []).reduce(
     (t, r) => ({ human: t.human + (r.human_clicks || 0), bot: t.bot + (r.bot_clicks || 0) }),
     { human: 0, bot: 0 }
   );
-  return { days: d, totals, daily: daily || [], items: results || [] };
+  return { days: d, totals, daily: daily || [], byRun: byRun || [], items: results || [] };
 }
 
 /** GET|HEAD /s/:id 처리. 해당 경로가 아니면 null을 돌려준다. 로그인·API 키 없이 열린다. */
@@ -132,7 +154,8 @@ export async function handleShortLink(request, env, pathname, ctx) {
   }
   // 클릭 기록 — 이동을 늦추거나 막지 않도록 응답 뒤에 쓰고, 실패는 무시한다 (HEAD는 기록하지 않음)
   if (request.method === 'GET' && row?.article_id) {
-    const log = recordClick(env, row.article_id, request.headers.get('User-Agent')).catch((err) =>
+    const run = parseRunParam(new URL(request.url).searchParams.get('r'));
+    const log = recordClick(env, row.article_id, request.headers.get('User-Agent'), run).catch((err) =>
       console.log('[short-link] 클릭 기록 실패:', String(err?.message || err))
     );
     if (ctx?.waitUntil) ctx.waitUntil(log);

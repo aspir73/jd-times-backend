@@ -161,3 +161,32 @@ test('rememberOriginalLink: 변환 전 구글 기사를 스크랩하면 원문�
   await rememberOriginalLink(env, { articleId: id, feedLink: google, originalLink: 'https://evil.example.com/' });
   assert.equal((await shortIdsFor(env, [{ articleId: id, link: original }])).size, 1);
 });
+
+test('회차 표시: ?r=0700 링크로 열리면 회차별로 센다 (표시 없는 클릭은 제외, 잘못된 값은 무시)', async () => {
+  const { getClickStats, parseRunParam, packUa } = await import('../src/shortLink.js');
+  assert.equal(parseRunParam('0700'), '0700');
+  assert.equal(parseRunParam('7'), null);
+  assert.equal(parseRunParam('abcd'), null);
+  assert.equal(packUa('UA', '1230'), 'UA|r=1230');
+  assert.equal(packUa('UA', null), 'UA');
+
+  const env = fakeEnv();
+  env.DB.prepare = ((orig) => (sql) => {
+    const q = orig(sql);
+    const run = (params) => ({ ...q.bind(...params), run: async () => env.sqlite.prepare(sql).run(...params) });
+    return { ...q, bind: (...p) => run(p) };
+  })(env.DB.prepare);
+  add(env, ID, 'https://news.google.com/rss/articles/x', 'https://o.com/a');
+  const sid = ID.slice(0, 10);
+  const open = (qs, ua) => handleShortLink(new Request(`https://x.test/s/${sid}${qs}`, { headers: { 'User-Agent': ua } }), env, `/s/${sid}`);
+  const res = await open('?r=0700', 'Mozilla/5.0 (iPhone) Safari/604.1');
+  assert.equal(res.status, 302); // 회차 표시가 있어도 원문으로 이동
+  await open('?r=1230', 'Mozilla/5.0 (iPhone) Safari/604.1');
+  await open('?r=1230', 'Mozilla/5.0 (Android) Chrome/120');
+  await open('?r=zzzz', 'Mozilla/5.0 (Mac) Safari'); // 표시 무시, 클릭은 기록
+  await open('?r=0700', 'KakaoTalk-Scrap/1.0'); // 봇
+  const stats = await getClickStats(env, { days: 1 });
+  assert.equal(stats.totals.human, 4);
+  const by = Object.fromEntries(stats.byRun.map((r) => [r.run, [r.human_clicks, r.bot_clicks]]));
+  assert.deepEqual(by, { '0700': [1, 1], '1230': [2, 0] });
+});
