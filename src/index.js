@@ -774,7 +774,7 @@ async function getBreakingWithShortId(env) {
 async function handleMemberTodayDashboard(env, ctx, perms) {
   try {
     const data = await getTodayDashboard(env, { force: false, ctx });
-    return json({ ...stripInsights(data), breaking: perms.breakingPush ? await getBreakingWithShortId(env).catch(() => null) : null });
+    return json({ ...(perms.insights ? data : stripInsights(data)), breaking: perms.breakingPush ? await getBreakingWithShortId(env).catch(() => null) : null });
   } catch (err) {
     if (err instanceof CeoReportError) {
       return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);

@@ -25,12 +25,12 @@ function kv(initial) {
 
 test('기본값: 피드 추가·복사 꺼짐, 속보 알림·스크랩 켜짐', async () => {
   resetPermissionsMemo();
-  assert.deepEqual(await getMemberPermissions({ RSS_CACHE: kv() }), { feeds: false, copyTop: false, breakingPush: true, scraps: true });
-  assert.deepEqual(DEFAULT_PERMISSIONS, { feeds: false, copyTop: false, breakingPush: true, scraps: true });
+  assert.deepEqual(await getMemberPermissions({ RSS_CACHE: kv() }), { feeds: false, copyTop: false, insights: false, breakingPush: true, scraps: true });
+  assert.deepEqual(DEFAULT_PERMISSIONS, { feeds: false, copyTop: false, insights: false, breakingPush: true, scraps: true });
 });
 
 test('저장값은 알려진 불리언만 반영하고 빠진 키는 기본값', () => {
-  assert.deepEqual(normalizePermissions({ feeds: true, copyTop: 'yes', zzz: true }), { feeds: true, copyTop: false, breakingPush: true, scraps: true });
+  assert.deepEqual(normalizePermissions({ feeds: true, copyTop: 'yes', zzz: true }), { feeds: true, copyTop: false, insights: false, breakingPush: true, scraps: true });
 });
 
 test('어드민은 항상 전부 허용, 회원은 저장된 설정', async () => {
@@ -47,7 +47,7 @@ test('저장: 보낸 키만 바꾸고 KV 쓰기는 1번, 이후 읽기는 메모
   const store = kv();
   const env = { RSS_CACHE: store };
   const next = await setMemberPermissions(env, { feeds: true });
-  assert.deepEqual(next, { feeds: true, copyTop: false, breakingPush: true, scraps: true });
+  assert.deepEqual(next, { feeds: true, copyTop: false, insights: false, breakingPush: true, scraps: true });
   assert.equal(store.puts(), 1);
   assert.equal((await getMemberPermissions(env)).feeds, true);
 });

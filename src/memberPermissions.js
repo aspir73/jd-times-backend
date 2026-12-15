@@ -9,6 +9,7 @@ export const PERMISSIONS_KEY = 'member_permissions:v1';
 export const PERMISSION_DEFS = [
   { key: 'feeds', label: '피드 추가·수정', default: false },
   { key: 'copyTop', label: '꼭 볼 기사 복사', default: false },
+  { key: 'insights', label: '꼭 볼 기사 전략 인사이트', default: false },
   { key: 'breakingPush', label: '속보 알림', default: true },
   { key: 'scraps', label: '스크랩 · 스크랩 기사 관리', default: true },
 ];
