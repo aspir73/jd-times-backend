@@ -120,18 +120,31 @@ function validSubscription(sub) {
   }
 }
 
-export async function addSubscription(env, userId, sub, userAgent = '') {
+export const MAX_SUBSCRIPTIONS = 30; // 한 알림에 푸시 요청이 구독 수만큼 나간다 — 요청당 외부 요청 50개 한도 안
+
+export async function addSubscription(env, userId, sub, userAgent = '', role = 'admin') {
   if (!validSubscription(sub)) return { ok: false, error: 'INVALID_SUBSCRIPTION' };
   const subs = (await listSubscriptions(env)).filter((s) => s.endpoint !== sub.endpoint);
   subs.push({
     userId,
+    role,
     endpoint: sub.endpoint,
     keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
     ua: String(userAgent).slice(0, 160),
     createdAt: new Date().toISOString(),
   });
-  await env.RSS_CACHE.put(SUBS_KEY, JSON.stringify(subs.slice(-20)));
+  await env.RSS_CACHE.put(SUBS_KEY, JSON.stringify(trimSubscriptions(subs)));
   return { ok: true, count: subs.filter((s) => s.userId === userId).length };
+}
+
+/** 한도를 넘으면 오래된 회원 구독부터 버린다 (어드민 기기 알림은 회원 가입 때문에 밀려나지 않게) */
+export function trimSubscriptions(subs, max = MAX_SUBSCRIPTIONS) {
+  let out = subs;
+  while (out.length > max) {
+    const i = out.findIndex((s) => s.role !== 'admin' && s.role != null);
+    out = out.filter((_, idx) => idx !== (i === -1 ? 0 : i));
+  }
+  return out;
 }
 
 export async function removeSubscription(env, userId, endpoint) {

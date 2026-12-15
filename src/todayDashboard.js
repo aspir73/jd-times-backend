@@ -156,3 +156,14 @@ export async function getTodayDashboard(env, { force = false, ctx, now = Date.no
   }
   return { ...(await fetchFromSheet(env)), stale: false };
 }
+
+/** 회원에게 보여 줄 대시보드: Top 10 항목의 전략 인사이트(어드민 전용)를 뺀다 */
+export function stripInsights(data) {
+  const strip = (it) => {
+    if (!it || typeof it !== 'object' || !('insight' in it)) return it;
+    const { insight, ...rest } = it; // eslint-disable-line no-unused-vars
+    return rest;
+  };
+  const cut = (run) => (run && Array.isArray(run.top) ? { ...run, top: run.top.map(strip) } : run);
+  return { ...data, run: cut(data.run), runs: Array.isArray(data.runs) ? data.runs.map(cut) : data.runs };
+}

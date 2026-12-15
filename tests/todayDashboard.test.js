@@ -124,3 +124,17 @@ test('tagChinaForeign: 중국 외신 말머리를 [외신_중국]으로 통일',
   assert.deepEqual(tagChinaForeign(kr), kr);
   assert.equal(tagChinaForeign({ title: '[외신] x', link: 'not a url' }).title, '[외신] x');
 });
+
+test('stripInsights: 회원용은 Top 10의 전략 인사이트를 뺀다', async () => {
+  const { stripInsights } = await import('../src/todayDashboard.js');
+  const data = {
+    run: { top: [{ articleId: 'a', insight: { core: 'x' } }] },
+    runs: [{ top: [{ articleId: 'a', insight: { core: 'x' } }, { articleId: 'b' }], sections: [1] }],
+  };
+  const out = stripInsights(data);
+  assert.equal('insight' in out.runs[0].top[0], false);
+  assert.equal(out.runs[0].top[0].articleId, 'a');
+  assert.deepEqual(out.runs[0].sections, [1]);
+  assert.equal('insight' in out.run.top[0], false);
+  assert.equal('insight' in data.runs[0].top[0], true); // 원본은 그대로
+});

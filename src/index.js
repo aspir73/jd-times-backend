@@ -9,7 +9,7 @@ import { backfillOriginalLinks, dailyExportEndMs, sendDailyExport, summaryUnless
 import { CRON, planCronRun } from './cronPlan.js';
 import { getFeedOwnerId, getVisibleFeed, getVisibleFeeds, setMemberVisible } from './memberFeeds.js';
 import { CeoReportError, getCeoReport } from './ceoReport.js';
-import { getTodayDashboard } from './todayDashboard.js';
+import { getTodayDashboard, stripInsights } from './todayDashboard.js';
 import { syncTodayTopPicks } from './todayAutoPick.js';
 import {
   addEvent,
@@ -769,6 +769,19 @@ async function getBreakingWithShortId(env) {
   return { ...breaking, representative: { ...rep, shortId: shortId || null } };
 }
 
+/** 회원용 Today 대시보드: 어드민과 같은 시트 내용이지만 전략 인사이트는 빼고, 내 스크랩 자동 담기·강제 새로고침은 없다 */
+async function handleMemberTodayDashboard(env, ctx) {
+  try {
+    const data = await getTodayDashboard(env, { force: false, ctx });
+    return json({ ...stripInsights(data), breaking: await getBreakingWithShortId(env).catch(() => null) });
+  } catch (err) {
+    if (err instanceof CeoReportError) {
+      return json({ error: err.code, detail: err.message }, err.code === 'CEO_REPORT_NOT_CONFIGURED' ? 503 : 502);
+    }
+    throw err;
+  }
+}
+
 async function routeAdmin(request, env, ctx, admin, pathname) {
   const method = request.method;
 
@@ -854,7 +867,7 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
   }
   if (pathname === '/api/admin/push/subscribe' && method === 'POST') {
     const body = await readJson(request);
-    const r = await addSubscription(env, admin.id, body?.subscription, request.headers.get('User-Agent') || '');
+    const r = await addSubscription(env, admin.id, body?.subscription, request.headers.get('User-Agent') || '', 'admin');
     return json(r, r.ok ? 200 : 400);
   }
   if (pathname === '/api/admin/push/unsubscribe' && method === 'POST') {
@@ -1044,6 +1057,31 @@ async function routeUser(request, env, ctx, user, pathname) {
 
   if (pathname === '/api/rss' && method === 'GET') {
     return handleGetRss(request, env, ctx, user);
+  }
+  // 회원도 쓰는 홈 화면 데이터·긴급 속보·속보 푸시 알림 (2026-12-15 사용자 요청: 회원 첫 화면 = 브리핑·꼭 볼 기사·분야별 뉴스, 속보 알림은 어드민과 동일)
+  if (pathname === '/api/today-dashboard' && method === 'GET') {
+    return handleMemberTodayDashboard(env, ctx);
+  }
+  if (pathname === '/api/breaking' && method === 'GET') {
+    return json({ breaking: await getBreakingWithShortId(env), vapidPublicKey: env.VAPID_PUBLIC_KEY || null });
+  }
+  if (pathname === '/api/push/subscribe' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await addSubscription(env, user.id, body?.subscription, request.headers.get('User-Agent') || '', user.role);
+    return json(r, r.ok ? 200 : 400);
+  }
+  if (pathname === '/api/push/unsubscribe' && method === 'POST') {
+    const body = await readJson(request);
+    return json(await removeSubscription(env, user.id, String(body?.endpoint || '')));
+  }
+  if (pathname === '/api/push/test' && method === 'POST') {
+    return json(
+      await sendPushToAll(
+        env,
+        { title: 'JD Times 알림 테스트', body: '긴급 속보가 감지되면 이렇게 알려 드립니다.', url: '/', tag: 'jd-times-test' },
+        { userId: user.id }
+      )
+    );
   }
   if (pathname === '/api/digest/hot' && method === 'GET') {
     return handleGetHotDigest(request, env, ctx, user);

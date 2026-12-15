@@ -93,3 +93,16 @@ test('sendPushToAll sends to subscribers and drops expired ones', async () => {
   assert.equal(toA.init.headers['Content-Encoding'], 'aes128gcm');
   assert.equal(JSON.parse(await decrypt(toA.init.body, a)).title, 't');
 });
+
+test('trimSubscriptions: 한도를 넘으면 오래된 회원 구독부터 버리고 어드민 기기는 지킨다', async () => {
+  const { trimSubscriptions } = await import('../src/webPush.js');
+  const subs = [
+    { endpoint: 'a1', role: 'admin' },
+    { endpoint: 'u1', role: 'user' },
+    { endpoint: 'u2', role: 'user' },
+    { endpoint: 'old' }, // 예전 구독(역할 없음)은 어드민으로 취급
+  ];
+  assert.deepEqual(trimSubscriptions(subs, 3).map((s) => s.endpoint), ['a1', 'u2', 'old']);
+  assert.deepEqual(trimSubscriptions(subs, 2).map((s) => s.endpoint), ['a1', 'old']);
+  assert.equal(trimSubscriptions(subs, 10).length, 4);
+});
