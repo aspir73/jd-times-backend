@@ -1,0 +1,33 @@
+# DS225+ Container Manager 프로젝트용. 같은 폴더의 .env(저장소에 올리지 않음)에서 값을 읽는다.
+#   DECODE_TOKEN   = Worker의 DECODE_PROXY_TOKEN과 같은 값 (지금 NAS에서 쓰는 값 그대로)
+#   TUNNEL_TOKEN   = Cloudflare Zero Trust에서 만든 고정 터널의 토큰
+services:
+  relay:
+    build: .
+    container_name: gnews-decode
+    restart: unless-stopped
+    environment:
+      DECODE_TOKEN: ${DECODE_TOKEN:?DECODE_TOKEN 필요}
+      PORT: "8787"
+      TZ: Asia/Seoul
+    # 이 NAS 환경에서 공유기 DNS가 가끔 시간 초과였던 적이 있어 공용 DNS를 함께 지정
+    dns: [1.1.1.1, 8.8.8.8]
+    # 호스트에는 열지 않는다(터널이 컨테이너 네트워크로 직접 접속). 시험할 때만 아래 주석을 푼다.
+    # ports: ["8787:8787"]
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: cf-relay
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN 필요}
+    depends_on: [relay]
+    dns: [1.1.1.1, 8.8.8.8]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
