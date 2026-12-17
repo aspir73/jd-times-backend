@@ -3,7 +3,7 @@
 PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 작업하므로, 여기에 "지금 상태·남은 일·결정 이유"를 남겨 이어받는다.
 규칙: 세션을 시작하면 이 파일부터 읽고, 끝낼 때 갱신해서 커밋한다. 이 저장소는 PUBLIC이므로 비밀값·내부 IP·계정 ID·이메일 주소는 적지 않는다.
 
-마지막 갱신: 2026-12-07 (PC 세션)
+마지막 갱신: 2026-12-17 (PC 세션)
 
 ---
 
@@ -164,6 +164,7 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 
 ## 6. 변경 기록 (최근 것 위로)
 
+- 2026-12-17 (PC 세션, 사용자 요청): **NAS 릴레이를 DS214play → DS225+ Docker로 이전.** 새 NAS 컨테이너 `gnews-decode`(릴레이)+`cf-relay`(cloudflared 고정 터널 `jd-relay`), 주소 `https://relay.lifedeck.dev`(Access 없음, 보호는 DECODE_TOKEN). 파일은 새 NAS `/volume1/docker/jd-relay/`(Container Manager 프로젝트 `jd-relay`), 저장소 `nas-decode-server/`의 Dockerfile·docker-compose.yml·.env.example. 검증: /health 200, 토큰 없이 401, RSS 묶음·변환 3건 성공. 전환: 옛 NAS `tunnel-watchdog` 중지(삭제 아님), KV `system:decode_proxy_url` = `https://relay.lifedeck.dev/decode`. 옛 NAS의 `gnews-decode`·`cf-tunnel`은 롤백용으로 켜 둠(롤백: KV를 옛 quick tunnel 주소로 되돌리고 워치독 재시작). 새 NAS는 SSH 키 로그인 가능(계정 aspir73)이나 Docker 소켓은 root 전용이라 컨테이너 조작은 DSM Container Manager에서. **확인할 것**: 며칠간 새 NAS 컨테이너 로그에 `[decode-batch]`·`[rss-google-batch]`가 찍히는지, Worker 수집 실패(NAS_RSS_BATCH_*)가 없는지. 이상 없으면 옛 NAS의 `gnews-decode`·`cf-tunnel`·`tunnel-watchdog` 삭제. 옛 NAS `cf-nas`(원격접속 터널)는 별개라 그대로.
 - 2026-12-15 (PC 세션, 사용자 요청·음성): **꼭 볼 기사 '복사하기' 포맷 변경** (프론트 `lib/topMessage.js`, 커밋 0a14502): 기사마다 `제목 → • 핵심 요약 2~3줄(개조식) → 링크(?r=회차)` 순, 요약이 없으면 제목+링크만. 요약은 시트 '오늘의 뉴스' 행의 두 줄 요약(F열)을 그대로 쓰므로 이미 발행된 회차(오늘 16:30 포함)도 앱에서 복사하면 새 포맷으로 나옴 — 시트 수정 없음.
 - 2026-12-15 (PC 세션, 사용자 요청): **UX 시안 A(하단 탭바 4탭 기본형) 적용** (프론트 `components/MobileTabBar.jsx`, 커밋 fe5271e): 모바일(폭 768px 미만)에서만 하단 탭 — 회원 홈·분야별·스크랩(권한 있을 때, 개수 배지)·MY, 어드민은 레이더 추가 5탭(MY·관리). MY 시트에 프로필·피드 추가/관리(권한 시)·어드민 링크·로그아웃. 분야별 탭 위에 분야 칩(전체+분야) 추가. PC 사이드바는 그대로. 안 읽음/PICK 칩(시안 C)은 아직 미적용.
 - 2026-12-15 (PC 세션, 사용자 요청): **회원 권한에 "꼭 볼 기사 전략 인사이트" 추가** (기본 꺼짐, 키 `insights`): 켜면 회원용 `/api/today-dashboard`가 Top 10 인사이트를 그대로 내려 주고 앱의 "전략 인사이트 보기"가 회원에게도 보인다. 어드민 "회원 권한" 탭에 체크박스 추가.
