@@ -69,6 +69,8 @@ export async function backfillOriginalLinks(env, requestBudget, { batchSize = BA
         -- 구글이 잠깐 막으면 1~2시간 만에 3번을 다 써 버릴 수 있다)
         AND first_seen_at <= datetime('now', '-' || (decode_attempts * 2) || ' hours')
         AND link LIKE 'https://news.google.com/%'
+        -- 릴레이는 2,048자 넘는 주소가 한 건이라도 있으면 묶음 전체를 400으로 거절한다 (2026-12-21: 2,202자 링크 1건이 맨 앞 묶음에 걸려 변환이 15시간 멈춤)
+        AND length(link) < 2048
         AND feed_id IN (SELECT feed_id FROM user_feeds WHERE user_id = ?)
         AND (pub_date_epoch IS NULL OR pub_date_epoch = 0
              OR pub_date_epoch >= (CAST(strftime('%s', first_seen_at) AS INTEGER) * 1000 - ?))
