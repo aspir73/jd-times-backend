@@ -24,7 +24,7 @@ import {
 import { getClickStats, handleShortLink, rememberOriginalLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
-import { postToMessenger, sendLatestRunToMessenger } from './messengerNotify.js';
+import { postToMessenger, sendLatestRunToMessenger, sendSlotToMessenger } from './messengerNotify.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
 
 /**
@@ -900,6 +900,13 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
   if (pathname === '/api/admin/messenger/test' && method === 'POST') {
     if (!env.MESSENGER_WEBHOOK_URL) return json({ error: 'MESSENGER_NOT_CONFIGURED' }, 503);
     return json(await postToMessenger(env, 'JD Times 테스트 — 꼭 볼 기사가 하루 3번 이 대화방으로 전달됩니다.'));
+  }
+  // 고른 회차(07:00·12:30·16:30)의 꼭 볼 기사를 지금 메신저로 보낸다 (시험·다시 보내기): { slot, date? }
+  if (pathname === '/api/admin/messenger/send-run' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await sendSlotToMessenger(env, { slot: body?.slot, date: body?.date, getDashboard: (e) => getTodayDashboard(e, { ctx }) });
+    const status = r.error === 'MESSENGER_NOT_CONFIGURED' ? 503 : r.error === 'INVALID_SLOT' ? 400 : r.error === 'RUN_NOT_FOUND' ? 404 : 200;
+    return json(r, status);
   }
   if (pathname === '/api/admin/stats' && method === 'GET') {
     return json(await getAdminStats(env.DB));

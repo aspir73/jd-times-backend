@@ -115,3 +115,20 @@ export async function sendLatestRunToMessenger(env, { now = Date.now(), getDashb
   await env.RSS_CACHE.put(SENT_KEY, run.generatedAt, { expirationTtl: SENT_KEEP_SECONDS });
   return { sent: run.generatedAt, items: run.top.length, status: result.status };
 }
+
+/**
+ * 어드민이 고른 회차를 지금 보낸다 (시험·다시 보내기용). 자동 전송 기록(KV)은 건드리지 않는다.
+ * @param {{slot: '07:00'|'12:30'|'16:30', date?: 'YYYY-MM-DD'}} opts - date 기본값은 오늘(KST)
+ */
+export async function sendSlotToMessenger(env, { slot, date, now = Date.now(), getDashboard, fetchFn = fetch } = {}) {
+  if (!env.MESSENGER_WEBHOOK_URL) return { error: 'MESSENGER_NOT_CONFIGURED' };
+  if (!SLOTS.some((s) => s.label === slot)) return { error: 'INVALID_SLOT' };
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : kstDate(now);
+  const dash = await getDashboard(env);
+  const run = (dash?.runs || [])
+    .filter((r) => r?.generatedAt?.startsWith(day) && slotLabelOf(r.generatedAt) === slot && Array.isArray(r.top) && r.top.length)
+    .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0];
+  if (!run) return { error: 'RUN_NOT_FOUND', day, slot };
+  const result = await postToMessenger(env, formatRunMessage(run), fetchFn);
+  return { ...result, generatedAt: run.generatedAt, items: run.top.length };
+}

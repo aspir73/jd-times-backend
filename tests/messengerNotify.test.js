@@ -72,3 +72,19 @@ test('Cron 확인 시각은 07:30·08:00·08:30, 13:00~14:00, 17:00~18:00', () =
   }
   assert.deepEqual(hits, ['07:30', '08:00', '08:30', '13:00', '13:30', '14:00', '17:00', '17:30', '18:00']);
 });
+
+import { sendSlotToMessenger } from '../src/messengerNotify.js';
+
+test('어드민이 고른 회차를 기록 없이 보낸다', async () => {
+  const store = {};
+  const calls = [];
+  const fetchFn = async (url, init) => { calls.push(JSON.parse(init.body).text); return { ok: true, status: 200, text: async () => '' }; };
+  const getDashboard = async () => ({ runs: [run('2026-12-21 12:35'), run('2026-12-21 07:05')] });
+  const now = kst('2026-12-21 13:10');
+  const r = await sendSlotToMessenger(env(store), { slot: '07:00', now, getDashboard, fetchFn });
+  assert.equal(r.generatedAt, '2026-12-21 07:05');
+  assert.match(calls[0], /^JD Times 12\/21 07:00 기준/);
+  assert.deepEqual(store, {});
+  assert.equal((await sendSlotToMessenger(env(), { slot: '16:30', now, getDashboard, fetchFn })).error, 'RUN_NOT_FOUND');
+  assert.equal((await sendSlotToMessenger(env(), { slot: '99', now, getDashboard, fetchFn })).error, 'INVALID_SLOT');
+});
