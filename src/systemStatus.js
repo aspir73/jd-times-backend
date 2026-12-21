@@ -75,7 +75,7 @@ export function classifyFeedError(message) {
   return 'worker';
 }
 
-async function probeNas(env) {
+export async function probeNas(env) {
   const base = env.RSS_CACHE ? await env.RSS_CACHE.get(DECODE_PROXY_URL_KV_KEY).catch(() => null) : null;
   if (!base) return { configured: false };
   let host = '';
@@ -95,7 +95,7 @@ async function probeNas(env) {
   }
 }
 
-async function probeVercel(env) {
+export async function probeVercel(env) {
   const url = env.APP_URL || DEFAULT_APP_URL;
   const r = await timed(async () => {
     const res = await fetchTimeout(url, { method: 'GET', redirect: 'follow', headers: { 'User-Agent': 'jd-times-status' } });

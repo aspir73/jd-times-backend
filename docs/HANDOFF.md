@@ -3,7 +3,7 @@
 PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 작업하므로, 여기에 "지금 상태·남은 일·결정 이유"를 남겨 이어받는다.
 규칙: 세션을 시작하면 이 파일부터 읽고, 끝낼 때 갱신해서 커밋한다. 이 저장소는 PUBLIC이므로 비밀값·내부 IP·계정 ID·이메일 주소는 적지 않는다.
 
-마지막 갱신: 2026-12-17 (PC 세션)
+마지막 갱신: 2026-12-22 (클라우드 세션, 흐름 고장 알림)
 
 ---
 
@@ -85,6 +85,7 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 
 ## 3. 다음에 확인할 일
 
+- [ ] 흐름 고장 알림(12/22) 배포 후 — 첫 며칠 오탐 확인(특히 '변환 정지' 20건·'변환 실패' 30건 기준, 주말 야간 '수집 210분'). 오탐이 잦으면 `src/pipelineWatch.js` 상단 숫자만 조정.
 - [ ] (12/14 09:00 이후) 월별 탭에 'IT조선'·'매경 IT 인기' 행이 들어오는지, NAS 로그에 매경 해석 실패(MK_PARSE_FAILED)가 없는지
 - [ ] (12/14 09:00 이후) 정기 수집 로그에 `구글 RSS 묶음 수집: N / N`이 찍히는지, 수집 회차의 링크 변환 건수가 늘었는지, CPU 초과(Exceeded CPU) 오류가 없는지
 - [ ] 12/14 09:00 이후 — 어드민이 앱을 한 번 열면 D1 대체 로그인 저장본(KV `auth_fallback:*`)이 생긴다. 그 전에는 D1이 막히면 여전히 잠긴다. 한도 알림은 12/13 21:00 실행에서 발송 확인(푸시 서버 201), 폰 수신만 확인.
@@ -164,6 +165,7 @@ PC 세션과 클라우드 세션(모바일 앱 / claude.ai/code)이 번갈아 �
 
 ## 6. 변경 기록 (최근 것 위로)
 
+- 2026-12-22 (클라우드 세션, 사용자 요청·음성 "전체 흐름 어디라도 문제가 생기면 나한테 알림"): **흐름 고장 알림 `src/pipelineWatch.js`.** 매시 30분 틱에 전체 점검, 정각 틱엔 회차만 보고, 새 문제·복구 때만 어드민 기기에 웹 푸시(`sendPushToAll(..., {adminOnly:true})` — 회원 기기 제외, role 없는 예전 구독은 어드민으로 봄). 점검: ① 구독 피드 마지막 수집 210분 초과 ② 피드 40% 이상 실패 ③ NAS 주소 없음·/health 2번 연속 실패 ④ **변환 정지 = 수집 90분 지난 구글 링크가 시도 0번으로 20건 이상**(12/21 15시간 정지와 같은 모양, backfill 조건과 같게 26시간·발행 3일·2,048자 미만·내보내기 사용자 피드만) ⑤ 26시간 안 변환 3회 실패 30건 이상 ⑥ 07:00·12:30·16:30 회차가 시작 55분 뒤에도 대시보드에 없음(그 뒤 3시간 동안 확인, 대시보드 KV 저장본 공유) ⑦ 시트(Apps Script) 읽기 실패 ⑧ 앱(Vercel) 2번 연속 실패 ⑨ D1 실패. 계속되면 6시간마다 다시 알림, 회차 문제는 '복구' 알림 없음. 상태 KV `pipeline_watch:v1`(바뀔 때만 쓰기). 비용: D1 읽기 실행당 약 5천 행 × 24 ≈ 하루 12만 행(한도 2.4%), 외부 요청 몫 `WATCH_REQUEST_RESERVE = 4`를 수집·변환 예산에서 뺌. 미리보기 `GET /api/admin/pipeline-watch`(`?rounds=true`면 지난 회차도 봄, 푸시·KV 쓰기 없음). Worker 자체가 멈추면 이 점검도 멈추므로 바깥 점검은 Claude 예약 작업(시트의 회차·수집 탭 최신 행·원문여부 비율)이 맡는다. **PC에서 배포 필요**(클라우드에 CLOUDFLARE_API_TOKEN 없음). 배포 후 `/api/admin/pipeline-watch`로 문제 0건인지, 어드민 폰에 '속보 알림 켜기'가 돼 있는지(`POST /api/admin/push/test`) 확인.
 - 2026-12-17 (PC 세션, 사용자 요청): **NAS 릴레이를 DS214play → DS225+ Docker로 이전.** 새 NAS 컨테이너 `gnews-decode`(릴레이)+`cf-relay`(cloudflared 고정 터널 `jd-relay`), 주소 `https://relay.lifedeck.dev`(Access 없음, 보호는 DECODE_TOKEN). 파일은 새 NAS `/volume1/docker/jd-relay/`(Container Manager 프로젝트 `jd-relay`), 저장소 `nas-decode-server/`의 Dockerfile·docker-compose.yml·.env.example. 검증: /health 200, 토큰 없이 401, RSS 묶음·변환 3건 성공. 전환: 옛 NAS `tunnel-watchdog` 중지(삭제 아님), KV `system:decode_proxy_url` = `https://relay.lifedeck.dev/decode`. 옛 NAS의 `gnews-decode`·`cf-tunnel`은 롤백용으로 켜 둠(롤백: KV를 옛 quick tunnel 주소로 되돌리고 워치독 재시작). 새 NAS는 SSH 키 로그인 가능(계정 aspir73)이나 Docker 소켓은 root 전용이라 컨테이너 조작은 DSM Container Manager에서. **확인할 것**: 며칠간 새 NAS 컨테이너 로그에 `[decode-batch]`·`[rss-google-batch]`가 찍히는지, Worker 수집 실패(NAS_RSS_BATCH_*)가 없는지. 이상 없으면 옛 NAS의 `gnews-decode`·`cf-tunnel`·`tunnel-watchdog` 삭제. 옛 NAS `cf-nas`(원격접속 터널)는 별개라 그대로.
 - 2026-12-15 (PC 세션, 사용자 요청·음성): **꼭 볼 기사 '복사하기' 포맷 변경** (프론트 `lib/topMessage.js`, 커밋 0a14502): 기사마다 `제목 → • 핵심 요약 2~3줄(개조식) → 링크(?r=회차)` 순, 요약이 없으면 제목+링크만. 요약은 시트 '오늘의 뉴스' 행의 두 줄 요약(F열)을 그대로 쓰므로 이미 발행된 회차(오늘 16:30 포함)도 앱에서 복사하면 새 포맷으로 나옴 — 시트 수정 없음.
 - 2026-12-15 (PC 세션, 사용자 요청): **UX 시안 A(하단 탭바 4탭 기본형) 적용** (프론트 `components/MobileTabBar.jsx`, 커밋 fe5271e): 모바일(폭 768px 미만)에서만 하단 탭 — 회원 홈·분야별·스크랩(권한 있을 때, 개수 배지)·MY, 어드민은 레이더 추가 5탭(MY·관리). MY 시트에 프로필·피드 추가/관리(권한 시)·어드민 링크·로그아웃. 분야별 탭 위에 분야 칩(전체+분야) 추가. PC 사이드바는 그대로. 안 읽음/PICK 칩(시안 C)은 아직 미적용.

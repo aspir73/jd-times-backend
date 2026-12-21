@@ -40,6 +40,8 @@ const BREAKING_REQUEST_RESERVE = 4;
 const USAGE_ALERT_REQUEST_RESERVE = 3;
 // 사내 메신저 전송(웹훅 1 + 대시보드가 낡았을 때 시트 읽기 최대 3)
 const MESSENGER_REQUEST_RESERVE = 4;
+// 흐름 고장 점검(src/pipelineWatch.js): NAS·앱 확인 최대 2번씩 + 시트 1 (대부분 KV 저장본이라 0~2개)
+const WATCH_REQUEST_RESERVE = 4;
 // 수집 실행에서 링크 변환에 쓸 수 있는 요청 = 50 - 수집에 실제로 쓴 수 - 속보 몫 - 여유 - (내보내기가 있으면 그 몫)
 const SUBREQUEST_LIMIT = 50;
 const SUBREQUEST_MARGIN = 3; // 리다이렉트 등 세지 못하는 요청
@@ -55,6 +57,7 @@ import {
 } from './auth.js';
 import { saveFallbackUser, getFallbackUser, deleteFallbackUser } from './authFallback.js';
 import { checkUsageAlert } from './usageAlert.js';
+import { checkPipeline, previewPipeline } from './pipelineWatch.js';
 import {
   getSubscribedFeeds,
   getPriorityFeedIds,
@@ -794,6 +797,11 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
     return json(await sendDailyExport(env));
   }
   // 시스템 현황 대시보드 (Vercel·Worker·D1·KV·NAS 상태, 무료 한도 사용량, 에러) — src/systemStatus.js
+  // 흐름 고장 점검 미리보기 (푸시·KV 쓰기 없음). ?rounds=true면 회차 확인 시간이 아니어도 시트를 읽어 본다
+  if (pathname === '/api/admin/pipeline-watch' && method === 'GET') {
+    const rounds = new URL(request.url).searchParams.get('rounds') === 'true';
+    return json(await previewPipeline(env, { forceRounds: rounds, getDashboard: (e) => getTodayDashboard(e, { ctx }) }));
+  }
   if (pathname === '/api/admin/system-status' && method === 'GET') {
     return json(await getSystemStatus(env, { force: new URL(request.url).searchParams.get('force') === 'true' }));
   }
@@ -1044,7 +1052,7 @@ async function runScheduledArchive(env, { writeCache = false, exportAfter = fals
   // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집에 실제로 쓴 수를 빼고 남은 만큼만 쓴다 (일괄 변환이면 요청 1개에 15건).
   // 예전엔 피드당 2회를 미리 잡아, 구글 뉴스 피드가 29개가 되자 변환 몫이 늘 0이었다 (2026-12-13)
   const used = getFetchCount() - fetchesBefore;
-  const reserve = BREAKING_REQUEST_RESERVE + USAGE_ALERT_REQUEST_RESERVE + MESSENGER_REQUEST_RESERVE + SUBREQUEST_MARGIN + (exportAfter ? EXPORT_REQUEST_RESERVE : 0);
+  const reserve = BREAKING_REQUEST_RESERVE + USAGE_ALERT_REQUEST_RESERVE + MESSENGER_REQUEST_RESERVE + WATCH_REQUEST_RESERVE + SUBREQUEST_MARGIN + (exportAfter ? EXPORT_REQUEST_RESERVE : 0);
   const decodeBudget = Math.max(0, SUBREQUEST_LIMIT - used - reserve);
   console.log('[cron] 수집 외부 요청:', used, '· 변환에 쓸 수 있는 요청:', decodeBudget);
   try {
@@ -1253,6 +1261,12 @@ export default {
         .then((r) => (r.alerts || r.skipped) && console.log('[cron] 한도 알림:', JSON.stringify(r).slice(0, 300)))
         .catch((err) => console.log('[cron] 한도 알림 실패:', String(err?.message || err)))
     );
+    // 흐름 고장 점검: 새 문제·복구가 있을 때만 어드민 폰에 푸시 (src/pipelineWatch.js, 2026-12-22)
+    ctx.waitUntil(
+      checkPipeline(env, { now: event.scheduledTime, roundsOnly: plan.pipelineWatch === 'rounds', getDashboard: (e) => getTodayDashboard(e) })
+        .then((r) => (r.problems?.length || r.recovered) && console.log('[cron] 흐름 점검:', JSON.stringify(r).slice(0, 300)))
+        .catch((err) => console.log('[cron] 흐름 점검 실패:', String(err?.message || err)))
+    );
     // 07:30·13:00·17:00부터 30분 간격으로 새 회차를 찾아 사내 메신저로 한 번 보낸다 (비밀값 MESSENGER_WEBHOOK_URL이 있을 때만)
     if (plan.messengerSend) {
       ctx.waitUntil(
@@ -1287,7 +1301,7 @@ export default {
       ctx.waitUntil(
         thenBreaking(
           thenIntradayExport(
-            backfillOriginalLinks(env, (plan.intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE - USAGE_ALERT_REQUEST_RESERVE - MESSENGER_REQUEST_RESERVE)
+            backfillOriginalLinks(env, (plan.intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE - USAGE_ALERT_REQUEST_RESERVE - MESSENGER_REQUEST_RESERVE - WATCH_REQUEST_RESERVE)
               .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
               .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
           ),

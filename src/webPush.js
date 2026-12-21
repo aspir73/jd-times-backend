@@ -155,10 +155,11 @@ export async function removeSubscription(env, userId, endpoint) {
 }
 
 /** 등록된 모든 구독(또는 userId의 구독)에 보내고, 만료된 구독(404·410)은 지운다 */
-export async function sendPushToAll(env, payload, { userId, fetchImpl } = {}) {
+export async function sendPushToAll(env, payload, { userId, adminOnly = false, fetchImpl } = {}) {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return { skipped: 'VAPID_NOT_CONFIGURED' };
   const subs = await listSubscriptions(env);
-  const targets = subs.filter((s) => userId == null || s.userId === userId);
+  // adminOnly: 운영 알림(흐름 고장)은 회원 기기에 보내지 않는다. role이 없는 예전 구독은 어드민 것이다(회원 기능 전)
+  const targets = subs.filter((s) => (userId == null || s.userId === userId) && (!adminOnly || s.role === 'admin' || s.role == null));
   if (!targets.length) return { sent: 0, targets: 0 };
   const results = await Promise.all(
     targets.map((s) => sendPush(env, s, payload, { fetchImpl }).catch((err) => ({ ok: false, error: String(err?.message || err) })))
