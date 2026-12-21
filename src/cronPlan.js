@@ -24,11 +24,13 @@ const MORNING_START = 6 * 60 + 30; // 06:30 KST
 const MORNING_END = 10 * 60; // 10:00 KST
 // 낮 내보내기 30분 전 변환 전용 실행 (KST). 05:00은 그 실행 자체가 변환 뒤 내보내기라 따로 두지 않는다.
 // 수집 실행이 곧바로 변환까지 하므로(runScheduledArchive) 여기 회차들은 남은 것을 처리하는 예비다.
+// 사내 메신저 자동 전송 확인 시각 (KST 분): 회차 예약 작업(07:00·12:30·16:30)이 시트를 채운 뒤 30분 간격 3번까지 본다 (2026-12-21)
+const MESSENGER_MINUTES = new Set([7 * 60 + 30, 8 * 60, 8 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 17 * 60, 17 * 60 + 30, 18 * 60]);
 const PRE_EXPORT_DECODE_MINUTES = new Set([10, 12, 14, 15, 20].map((hour) => hour * 60 + 30));
 
 /**
  * @param {number} scheduledTime epoch ms (event.scheduledTime)
- * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean, embeddingCleanup: boolean, rssCacheWrite: boolean}}
+ * @returns {{work: 'collect'|'decode'|'none', dailyExport: boolean, intradayExport: boolean, markerReset: boolean, embeddingCleanup: boolean, messengerSend: boolean, rssCacheWrite: boolean}}
  */
 export function planCronRun(scheduledTime) {
   const kst = new Date(scheduledTime + KST_OFFSET_MS);
@@ -48,6 +50,7 @@ export function planCronRun(scheduledTime) {
     work,
     dailyExport: h === 6 && !onTheHour,
     intradayExport: onTheHour && INTRADAY_EXPORT_HOURS_KST.has(h),
+    messengerSend: MESSENGER_MINUTES.has(minuteOfDay - (m % 30)),
     markerReset: onTheHour && h === 0,
     embeddingCleanup: onTheHour && h === 0, // 00:00 KST — 3일 넘은 기사의 임베딩 캐시 비우기 (D1 용량)
     rssCacheWrite: work === 'collect' && onTheHour && h % 6 === 0,

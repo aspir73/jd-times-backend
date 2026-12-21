@@ -1,0 +1,117 @@
+/**
+ * 사내 메신저(Incoming Webhook)로 '꼭 볼 기사' 자동 전송 (2026-12-21 사용자 요청: 하루 3번).
+ *
+ * - 회차(07:00·12:30·16:30)를 Claude 예약 작업이 시트에 채운 뒤, Cron이 대시보드에서 새 회차를 찾아 한 번만 보낸다.
+ * - 메시지 모양은 앱의 '복사' 버튼과 같다 (머리말 → 구분선 → 제목/요약 줄/짧은 링크).
+ * - 웹훅 주소는 비밀값 MESSENGER_WEBHOOK_URL (저장소·로그에 쓰지 않는다). 없으면 아무것도 하지 않는다.
+ * - KV 쓰기는 실제로 보낸 때만(하루 최대 3번). 이미 보낸 회차는 KV 읽기 1번으로 끝낸다.
+ */
+import { stripTracking } from './shortLink.js';
+
+export const SENT_KEY = 'messenger_sent:v1';
+export const SHARE_BASE = 'https://news.lifedeck.dev';
+export const MESSAGE_DIVIDER = '━━━━━━━━━━━━━';
+const MAX_SUMMARY_LINES = 3;
+const FRESH_RUN_MS = 3 * 3600 * 1000; // 이보다 오래된 회차는 보내지 않는다 (늦게 켜져 옛 회차를 보내는 것 방지)
+const RUN_STARTS = [7 * 60, 12 * 60 + 30, 16 * 60 + 30]; // 회차 예약 작업 시작 (KST 분)
+const SENT_KEEP_SECONDS = 3 * 24 * 3600;
+const MAX_TEXT = 3800; // 메신저 한 메시지 길이 한도를 모르므로 보수적으로 자른다
+
+// 앱 TodayDashboard.jsx의 SLOTS와 같은 구간 (분)
+const SLOTS = [
+  { label: '07:00', start: 0, end: 10 * 60 },
+  { label: '12:30', start: 10 * 60, end: 14 * 60 + 30 },
+  { label: '16:30', start: 14 * 60 + 30, end: 24 * 60 },
+];
+
+function parseKst(value) {
+  const m = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}):(\d{2})/.exec(value || '');
+  return m ? { date: m[1], minutes: Number(m[2]) * 60 + Number(m[3]) } : null;
+}
+
+export function slotLabelOf(generatedAt) {
+  const p = parseKst(generatedAt);
+  return (p && SLOTS.find((s) => p.minutes >= s.start && p.minutes < s.end)?.label) || '';
+}
+
+export function summaryLines(summary) {
+  return String(summary || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:[-•·*▪▶]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, MAX_SUMMARY_LINES);
+}
+
+export function linkOf(item, runCode) {
+  if (item.shortId) return `${SHARE_BASE}/s/${item.shortId}${/^\d{4}$/.test(runCode || '') ? `?r=${runCode}` : ''}`;
+  return stripTracking(item.link || '');
+}
+
+/** 회차 한 건 → 메시지 본문 (앱 복사 포맷과 같음) */
+export function formatRunMessage(run) {
+  const p = parseKst(run.generatedAt);
+  const [, mo, d] = (p?.date || '').split('-').map(Number);
+  const slot = slotLabelOf(run.generatedAt);
+  const head = `JD Times ${mo}/${d} ${slot} 기준`;
+  const runCode = slot.replace(':', '');
+  const blocks = (run.top || []).map((item) =>
+    [item.title, ...summaryLines(item.summary).map((l) => `- ${l}`), linkOf(item, runCode)].filter(Boolean).join('\n')
+  );
+  const text = [head, MESSAGE_DIVIDER, blocks.join('\n\n')].join('\n');
+  return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
+}
+
+/** KST 날짜 'YYYY-MM-DD' */
+function kstDate(ms) {
+  return new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10);
+}
+function kstMinutes(ms) {
+  const d = new Date(ms + 9 * 3600 * 1000);
+  return d.getUTCHours() * 60 + d.getUTCMinutes();
+}
+
+/** 순수 함수: 지금 보낼 회차 (오늘 것·3시간 안·아직 안 보낸 것 중 가장 최근), 없으면 null */
+export function pickRunToSend(runs, sentId, now = Date.now()) {
+  const today = kstDate(now);
+  const nowMin = kstMinutes(now);
+  return (
+    (runs || [])
+      .filter((r) => r?.generatedAt && r.generatedAt.startsWith(today) && Array.isArray(r.top) && r.top.length && r.generatedAt !== sentId)
+      .filter((r) => {
+        const p = parseKst(r.generatedAt);
+        return p && nowMin - p.minutes >= 0 && nowMin - p.minutes <= FRESH_RUN_MS / 60000;
+      })
+      .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0] || null
+  );
+}
+
+/** 웹훅으로 글 보내기 — 형식은 {"text": "..."} (메신저가 다르면 여기만 바꾼다) */
+export async function postToMessenger(env, text, fetchFn = fetch) {
+  const res = await fetchFn(env.MESSENGER_WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  const body = await res.text().catch(() => '');
+  return { ok: res.ok, status: res.status, body: body.slice(0, 200) };
+}
+
+/**
+ * Cron에서 부른다. 보낼 새 회차가 있으면 한 번 보내고 KV에 기록한다.
+ * @param {object} deps - { getDashboard(env) → {runs}, fetchFn } (테스트용 주입)
+ */
+export async function sendLatestRunToMessenger(env, { now = Date.now(), getDashboard, fetchFn = fetch } = {}) {
+  if (!env.MESSENGER_WEBHOOK_URL || !env.RSS_CACHE) return { skipped: 'NOT_CONFIGURED' };
+  const sentId = await env.RSS_CACHE.get(SENT_KEY);
+  // 이미 이 시간대(07:00·12:30·16:30 이후) 회차를 보냈으면 대시보드를 읽지 않고 끝낸다 (재시도 틱의 KV 쓰기·시트 읽기 방지)
+  const sent = parseKst(sentId);
+  const winStart = [...RUN_STARTS].reverse().find((s) => s <= kstMinutes(now));
+  if (sent && sent.date === kstDate(now) && winStart !== undefined && sent.minutes >= winStart) return { skipped: 'ALREADY_SENT', sent: sentId };
+  const dash = await getDashboard(env);
+  const run = pickRunToSend(dash?.runs, sentId, now);
+  if (!run) return { skipped: 'NO_NEW_RUN' };
+  const result = await postToMessenger(env, formatRunMessage(run), fetchFn);
+  if (!result.ok) return { error: 'WEBHOOK_FAILED', status: result.status, body: result.body };
+  await env.RSS_CACHE.put(SENT_KEY, run.generatedAt, { expirationTtl: SENT_KEEP_SECONDS });
+  return { sent: run.generatedAt, items: run.top.length, status: result.status };
+}

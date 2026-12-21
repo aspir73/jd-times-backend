@@ -24,6 +24,7 @@ import {
 import { getClickStats, handleShortLink, rememberOriginalLink, shortIdsFor } from './shortLink.js';
 import { applyChineseTitleTranslations, isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 import { BREAKING_SEARCH_QUERY, detectBreaking, getBreaking, toExtraArticles } from './breakingNews.js';
+import { postToMessenger, sendLatestRunToMessenger } from './messengerNotify.js';
 import { addSubscription, removeSubscription, sendPushToAll } from './webPush.js';
 
 /**
@@ -37,6 +38,8 @@ const DECODE_ONLY_BUDGET = 45;
 const BREAKING_REQUEST_RESERVE = 4;
 // 매 실행의 한도 사용량 확인(1) + 알림 푸시(어드민 기기 몇 대)
 const USAGE_ALERT_REQUEST_RESERVE = 3;
+// 사내 메신저 전송(웹훅 1 + 대시보드가 낡았을 때 시트 읽기 최대 3)
+const MESSENGER_REQUEST_RESERVE = 4;
 // 수집 실행에서 링크 변환에 쓸 수 있는 요청 = 50 - 수집에 실제로 쓴 수 - 속보 몫 - 여유 - (내보내기가 있으면 그 몫)
 const SUBREQUEST_LIMIT = 50;
 const SUBREQUEST_MARGIN = 3; // 리다이렉트 등 세지 못하는 요청
@@ -893,6 +896,11 @@ async function routeAdmin(request, env, ctx, admin, pathname) {
       )
     );
   }
+  // 사내 메신저 웹훅 시험 전송 (어드민): 한 줄만 보낸다
+  if (pathname === '/api/admin/messenger/test' && method === 'POST') {
+    if (!env.MESSENGER_WEBHOOK_URL) return json({ error: 'MESSENGER_NOT_CONFIGURED' }, 503);
+    return json(await postToMessenger(env, 'JD Times 테스트 — 꼭 볼 기사가 하루 3번 이 대화방으로 전달됩니다.'));
+  }
   if (pathname === '/api/admin/stats' && method === 'GET') {
     return json(await getAdminStats(env.DB));
   }
@@ -1029,7 +1037,7 @@ async function runScheduledArchive(env, { writeCache = false, exportAfter = fals
   // 무료 플랜은 실행당 외부 요청 50개 제한 — 피드 수집에 실제로 쓴 수를 빼고 남은 만큼만 쓴다 (일괄 변환이면 요청 1개에 15건).
   // 예전엔 피드당 2회를 미리 잡아, 구글 뉴스 피드가 29개가 되자 변환 몫이 늘 0이었다 (2026-12-13)
   const used = getFetchCount() - fetchesBefore;
-  const reserve = BREAKING_REQUEST_RESERVE + USAGE_ALERT_REQUEST_RESERVE + SUBREQUEST_MARGIN + (exportAfter ? EXPORT_REQUEST_RESERVE : 0);
+  const reserve = BREAKING_REQUEST_RESERVE + USAGE_ALERT_REQUEST_RESERVE + MESSENGER_REQUEST_RESERVE + SUBREQUEST_MARGIN + (exportAfter ? EXPORT_REQUEST_RESERVE : 0);
   const decodeBudget = Math.max(0, SUBREQUEST_LIMIT - used - reserve);
   console.log('[cron] 수집 외부 요청:', used, '· 변환에 쓸 수 있는 요청:', decodeBudget);
   try {
@@ -1238,6 +1246,14 @@ export default {
         .then((r) => (r.alerts || r.skipped) && console.log('[cron] 한도 알림:', JSON.stringify(r).slice(0, 300)))
         .catch((err) => console.log('[cron] 한도 알림 실패:', String(err?.message || err)))
     );
+    // 07:30·13:00·17:00부터 30분 간격으로 새 회차를 찾아 사내 메신저로 한 번 보낸다 (비밀값 MESSENGER_WEBHOOK_URL이 있을 때만)
+    if (plan.messengerSend) {
+      ctx.waitUntil(
+        sendLatestRunToMessenger(env, { now: event.scheduledTime, getDashboard: (e) => getTodayDashboard(e, { ctx }) })
+          .then((r) => console.log('[cron] 메신저 전송:', JSON.stringify(r).slice(0, 300)))
+          .catch((err) => console.log('[cron] 메신저 전송 실패:', String(err?.message || err)))
+      );
+    }
     if (plan.work === 'none') return;
 
     // 모든 수집·변환 실행이 끝나면 긴급 속보를 확인한다. 변환만 하는 정각엔 속보 검색 1개를 따로 받아 함께 본다.
@@ -1264,7 +1280,7 @@ export default {
       ctx.waitUntil(
         thenBreaking(
           thenIntradayExport(
-            backfillOriginalLinks(env, (plan.intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE - USAGE_ALERT_REQUEST_RESERVE)
+            backfillOriginalLinks(env, (plan.intradayExport ? DECODE_ONLY_BUDGET - 1 : DECODE_ONLY_BUDGET) - BREAKING_REQUEST_RESERVE - USAGE_ALERT_REQUEST_RESERVE - MESSENGER_REQUEST_RESERVE)
               .then((r) => console.log('[cron] 원문 링크 변환:', JSON.stringify(r)))
               .catch((err) => console.log('[cron] 원문 링크 변환 실패:', String(err?.message || err)))
           ),
