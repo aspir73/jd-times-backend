@@ -7,6 +7,7 @@
  * - KV 쓰기는 실제로 보낸 때만(하루 최대 3번). 이미 보낸 회차는 KV 읽기 1번으로 끝낸다.
  */
 import { stripTracking } from './shortLink.js';
+import { isForeignTitle, translateTitleIfForeign } from './utils/translateTitle.js';
 
 export const SENT_KEY = 'messenger_sent:v1';
 export const SHARE_BASE = 'https://news.lifedeck.dev';
@@ -91,6 +92,18 @@ export function pickRunToSend(runs, sentId, now = Date.now()) {
   );
 }
 
+/**
+ * 보내기 직전 안전장치: 제목이 번역 안 된 외신(한글 없는 영문·한자)이면 번역해서 '[외신] …'으로 보낸다.
+ * 예약 작업이 가끔 영문 제목을 그대로 올린다 (2026-12-22 12:30 회차 — 사용자 요청). 번역 실패 시 원래 제목 유지.
+ * 번역할 제목이 있을 때만 AI를 부른다 (보통 0건).
+ */
+export async function withKoreanTitles(env, run, translate = translateTitleIfForeign) {
+  const top = run?.top || [];
+  if (!env?.AI || !top.some((it) => isForeignTitle(it?.title))) return run;
+  const titles = await Promise.all(top.map((it) => (isForeignTitle(it?.title) ? translate(env.AI, it.title) : it.title)));
+  return { ...run, top: top.map((it, i) => ({ ...it, title: titles[i] || it.title })) };
+}
+
 /** 웹훅으로 글 보내기 — 형식은 {"text": "..."} (메신저가 다르면 여기만 바꾼다) */
 export async function postToMessenger(env, text, fetchFn = fetch) {
   const res = await fetchFn(env.MESSENGER_WEBHOOK_URL, {
@@ -116,7 +129,7 @@ export async function sendLatestRunToMessenger(env, { now = Date.now(), getDashb
   const dash = await getDashboard(env);
   const run = pickRunToSend(dash?.runs, sentId, now);
   if (!run) return { skipped: 'NO_NEW_RUN' };
-  const result = await postToMessenger(env, formatRunMessage(run), fetchFn);
+  const result = await postToMessenger(env, formatRunMessage(await withKoreanTitles(env, run)), fetchFn);
   if (!result.ok) return { error: 'WEBHOOK_FAILED', status: result.status, body: result.body };
   await env.RSS_CACHE.put(SENT_KEY, run.generatedAt, { expirationTtl: SENT_KEEP_SECONDS });
   return { sent: run.generatedAt, items: run.top.length, status: result.status };
@@ -135,6 +148,6 @@ export async function sendSlotToMessenger(env, { slot, date, now = Date.now(), g
     .filter((r) => r?.generatedAt?.startsWith(day) && slotLabelOf(r.generatedAt) === slot && Array.isArray(r.top) && r.top.length)
     .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0];
   if (!run) return { error: 'RUN_NOT_FOUND', day, slot };
-  const result = await postToMessenger(env, formatRunMessage(run), fetchFn);
+  const result = await postToMessenger(env, formatRunMessage(await withKoreanTitles(env, run)), fetchFn);
   return { ...result, generatedAt: run.generatedAt, items: run.top.length };
 }

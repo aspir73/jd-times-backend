@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatRunMessage, pickRunToSend, sendLatestRunToMessenger, slotLabelOf } from '../src/messengerNotify.js';
+import { withKoreanTitles, formatRunMessage, pickRunToSend, sendLatestRunToMessenger, slotLabelOf } from '../src/messengerNotify.js';
 import { planCronRun } from '../src/cronPlan.js';
 
 const kst = (s) => Date.parse(`${s.replace(' ', 'T')}:00+09:00`);
@@ -87,4 +87,19 @@ test('어드민이 고른 회차를 기록 없이 보낸다', async () => {
   assert.deepEqual(store, {});
   assert.equal((await sendSlotToMessenger(env(), { slot: '16:30', now, getDashboard, fetchFn })).error, 'RUN_NOT_FOUND');
   assert.equal((await sendSlotToMessenger(env(), { slot: '99', now, getDashboard, fetchFn })).error, 'INVALID_SLOT');
+});
+
+test('번역 안 된 외신 제목은 보내기 전에 번역한다 (한글 제목·AI 없음은 그대로)', async () => {
+  const r = run('2026-12-22 12:34', [
+    { title: "Your Meta Muse Can Now Make Plans With Your Friend's Muse", summary: '', link: 'https://x.test/a' },
+    { title: '[외신] 이미 번역됨', summary: '', link: 'https://x.test/b' },
+  ]);
+  const calls = [];
+  const translate = async (ai, title) => { calls.push(title); return '[외신] 메타 뮤즈, 일정 조율 가능'; };
+  const out = await withKoreanTitles({ AI: {} }, r, translate);
+  assert.deepEqual(out.top.map((i) => i.title), ['[외신] 메타 뮤즈, 일정 조율 가능', '[외신] 이미 번역됨']);
+  assert.equal(calls.length, 1);
+  assert.equal((await withKoreanTitles({}, r, translate)), r); // AI 바인딩이 없으면 그대로
+  const failing = await withKoreanTitles({ AI: {} }, r, async (ai, title) => title); // 번역 실패 → 원래 제목
+  assert.equal(failing.top[0].title, r.top[0].title);
 });
