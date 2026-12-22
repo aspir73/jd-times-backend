@@ -109,11 +109,11 @@ test('detectBreaking: notifies a new event once, then only updates the card', as
   assert.equal(await getBreaking(env, { now: Date.now() + 7 * 3600 * 1000 }), null);
 });
 
-test('breaking: legal follow-up stories are not breaking unless marked [속보]', async () => {
+test('breaking: legal follow-up stories are not breaking, even with a [속보] marker', async () => {
   const { classify } = await import('../src/breakingNews.js');
   assert.equal(classify("대륙아주, '삼성 자회사 기술유출 가담' 혐의 대표변호사 사임서 수리"), null);
   assert.equal(classify('반도체 기술유출 가담 혐의…대형 로펌 대표변호사 구속'), null);
-  assert.ok(classify('[속보] 삼성전자 기술유출 일당 구속 기소'));
+  assert.equal(classify('[속보] 삼성전자 기술유출 일당 구속 기소'), null);
   assert.ok(classify('LG CNS 해킹 정황…클라우드PC 접속 중단'));
   assert.ok(classify('오픈AI CEO 전격 사임'));
 });
@@ -149,7 +149,7 @@ test('classify: 영어 breaking은 머리말일 때만 속보 표시', () => {
 test('classify: 당국 주문·점검·위협 경고 기사는 속보가 아님 ([속보] 표시가 있으면 예외)', () => {
   assert.equal(classify('해킹 위협 커진 보험 영업망…금감원, GA 보안 관리 고삐'), null);
   assert.equal(classify('잇단 금융권 해킹에...금감원, 보험사·GA 보안 강화 주문'), null);
-  assert.ok(classify('[속보] 보험사 고객정보 해킹 유출 확인'));
+  assert.ok(classify('[속보] 보험사 고객정보 해킹 유출 확인')); // 정책·경고 낱말이 없으면 통과
   assert.ok(classify('LG CNS 클라우드PC 해킹으로 접속 중단'));
 });
 
@@ -157,7 +157,7 @@ test('classify: 해설·소문 기사는 속보가 아님, 회사 이름 없는 
   assert.equal(classify("스마트공장 노리는 해킹…LG엔솔 사태에 車·반도체까지 K제조업 '보안 비상'"), null);
   assert.equal(classify('삼성전자, 20조원대 美 냉각업체 인수설에 "확정된 사항 없어"'), null);
   assert.ok(classify('삼성전자, 미국 모덱서스 19조원에 인수... AI인프라 시장에 선제 투자'));
-  assert.ok(classify('[속보] 삼성전자 인수설 공식 확인'));
+  assert.equal(classify('[속보] 삼성전자 인수설 공식 확인'), null); // 소문 낱말이 있으면 표시가 있어도 제외
   assert.ok(classify('NHN클라우드 해킹 피해…외부인 무단 접속·악성코드 설치 확인'));
   const now = Date.parse('2026-12-09T05:00:00Z');
   const mk = (title, i) => ({ articleId: `a${i}`, title, link: `https://x/${i}`, source: `매체${i}`, category: 'IT / 보안', pubDate: new Date(now - 600000).toUTCString(), firstSeenMs: now - 300000 });

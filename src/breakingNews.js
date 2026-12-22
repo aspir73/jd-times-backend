@@ -128,9 +128,9 @@ export function classify(title) {
   const text = lower(title);
   if (EXCLUDE_RE.test(text)) return null;
   const marker = MARKER_RE.test(title);
-  if (!marker && LEGAL_FOLLOWUP_RE.test(text)) return null;
-  if (!marker && POLICY_WARNING_RE.test(text)) return null;
-  if (!marker && RUMOR_RE.test(text)) return null;
+  if (LEGAL_FOLLOWUP_RE.test(text)) return null;
+  if (POLICY_WARNING_RE.test(text)) return null;
+  if (RUMOR_RE.test(text)) return null;
   const strong = hasTerm(text, STRONG_TERMS);
   const topic = strong || hasTerm(text, TOPIC_TERMS);
   const incident = hasTerm(text, INCIDENT_TERMS);
@@ -209,8 +209,8 @@ export function pickBreaking(articles, { now = Date.now() } = {}) {
     a.tokens ||= titleTokens(a.title);
     // 같은 사건 기사 — 묶음 안 기사도 사건 기사(해킹·장애·인수 등 또는 속보 표시)여야 한다
     const same = pool.filter((b) => b === a || (sameEvent(a.tokens, (b.tokens ||= titleTokens(b.title))) && isEventTitle(b.title)));
-    // 12시간보다 먼저 나온 같은 사건 기사가 있으면 이미 알려진 소식 (이 기사 자체에 [속보] 표시가 있으면 새 진전으로 본다)
-    if (!c.marker && same.some((b) => b.at < staleBefore)) continue;
+    // 12시간보다 먼저 나온 같은 사건 기사가 있으면 이미 알려진 소식 ([속보] 표시가 있어도 같다 — 2026-12-22 사용자 요청)
+    if (same.some((b) => b.at < staleBefore)) continue;
     // 매체 수는 최근 6시간 안에 나온 기사만 센다
     const cluster = same.filter((b) => b.at >= scanFrom);
     const outlets = new Set(cluster.map((b) => lower(b.source).trim() || b.link)).size;
