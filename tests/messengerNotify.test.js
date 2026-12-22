@@ -6,15 +6,15 @@ import { planCronRun } from '../src/cronPlan.js';
 const kst = (s) => Date.parse(`${s.replace(' ', 'T')}:00+09:00`);
 const run = (generatedAt, top = [{ title: '제목', summary: '- 요약1\n- 요약2', shortId: 'abc1234567', link: 'https://x.test/a?utm_source=z' }]) => ({ generatedAt, top });
 
-test('메시지는 앱 복사 포맷과 같다', () => {
+test('메시지는 앱 복사 포맷과 같고 머리말·제목만 굵다', () => {
   const text = formatRunMessage(run('2026-12-21 16:35', [
     { title: '[외신] 제목', summary: '요약 하나\n요약 둘', shortId: 'abc1234567', link: 'https://x.test/a' },
     { title: '짧은 링크 없음', summary: '', link: 'https://x.test/b?utm_source=z&id=1' },
   ]));
   assert.equal(text, [
-    'JD Times 12/21 16:30 기준', '━━━━━━━━━━━━━',
-    '[외신] 제목', '- 요약 하나', '- 요약 둘', 'https://news.lifedeck.dev/s/abc1234567?r=1630', '',
-    '짧은 링크 없음', 'https://x.test/b?id=1',
+    '**JD Times 12/21 16:30 기준**', '━━━━━━━━━━━━━',
+    '**[외신] 제목**', '- 요약 하나', '- 요약 둘', 'https://news.lifedeck.dev/s/abc1234567?r=1630', '',
+    '**짧은 링크 없음**', 'https://x.test/b?id=1',
   ].join('\n'));
 });
 
@@ -44,7 +44,7 @@ test('새 회차를 한 번만 보내고 기록한다', async () => {
   const now = kst('2026-12-21 07:30');
   const r1 = await sendLatestRunToMessenger(env(store), { now, getDashboard, fetchFn });
   assert.equal(r1.sent, '2026-12-21 07:05');
-  assert.match(calls[0].body.text, /^JD Times 12\/21 07:00 기준/);
+  assert.match(calls[0].body.text, /^\*\*JD Times 12\/21 07:00 기준\*\*/);
   const r2 = await sendLatestRunToMessenger(env(store), { now: kst('2026-12-21 08:00'), getDashboard, fetchFn });
   assert.equal(r2.skipped, 'ALREADY_SENT');
   assert.equal(calls.length, 1);
@@ -83,7 +83,7 @@ test('어드민이 고른 회차를 기록 없이 보낸다', async () => {
   const now = kst('2026-12-21 13:10');
   const r = await sendSlotToMessenger(env(store), { slot: '07:00', now, getDashboard, fetchFn });
   assert.equal(r.generatedAt, '2026-12-21 07:05');
-  assert.match(calls[0], /^JD Times 12\/21 07:00 기준/);
+  assert.match(calls[0], /^\*\*JD Times 12\/21 07:00 기준\*\*/);
   assert.deepEqual(store, {});
   assert.equal((await sendSlotToMessenger(env(), { slot: '16:30', now, getDashboard, fetchFn })).error, 'RUN_NOT_FOUND');
   assert.equal((await sendSlotToMessenger(env(), { slot: '99', now, getDashboard, fetchFn })).error, 'INVALID_SLOT');

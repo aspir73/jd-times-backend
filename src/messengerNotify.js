@@ -47,15 +47,21 @@ export function linkOf(item, runCode) {
   return stripTracking(item.link || '');
 }
 
-/** 회차 한 건 → 메시지 본문 (앱 복사 포맷과 같음) */
+/** 굵은 글씨(마크다운 **) — 머리말과 기사 제목에만 쓴다 (2026-12-22 사용자 요청). 제목 안의 * 는 서식을 깨므로 뺀다 */
+export function bold(text) {
+  const t = String(text || '').replace(/\*/g, '').trim();
+  return t ? `**${t}**` : '';
+}
+
+/** 회차 한 건 → 메시지 본문 (앱 복사 포맷과 같고, 머리말·제목만 굵게) */
 export function formatRunMessage(run) {
   const p = parseKst(run.generatedAt);
   const [, mo, d] = (p?.date || '').split('-').map(Number);
   const slot = slotLabelOf(run.generatedAt);
-  const head = `JD Times ${mo}/${d} ${slot} 기준`;
+  const head = bold(`JD Times ${mo}/${d} ${slot} 기준`);
   const runCode = slot.replace(':', '');
   const blocks = (run.top || []).map((item) =>
-    [item.title, ...summaryLines(item.summary).map((l) => `- ${l}`), linkOf(item, runCode)].filter(Boolean).join('\n')
+    [bold(item.title), ...summaryLines(item.summary).map((l) => `- ${l}`), linkOf(item, runCode)].filter(Boolean).join('\n')
   );
   const text = [head, MESSAGE_DIVIDER, blocks.join('\n\n')].join('\n');
   return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
