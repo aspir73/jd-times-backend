@@ -174,3 +174,10 @@ test('같은 회사 사고: 표현이 달라도 회사 이름이 같으면 같�
   assert.equal(sameCompanyIncident(a, [...titleTokens('현대카드 해킹 개인정보 유출')]), false);
   assert.equal(sameCompanyIncident([...titleTokens('해킹 사고 유출')], [...titleTokens('해킹 피해 확산')]), false);
 });
+
+test('classify: 분야별 뉴스 4개 분야의 주제어도 업무 관련으로 본다', () => {
+  assert.ok(classify('[속보] 앤트로픽 클로드 접속 장애')); // 빅테크·AI
+  assert.ok(classify('[속보] 양자내성암호 전환 시한 앞당겨')); // 보안(암호) — 표시 + 주제어는 있지만 사고·대형 사건어 없음
+  assert.ok(classify('메모리 업체 대규모 구조조정 단행')); // 업계 동향
+  assert.equal(classify('[속보] 서울 지하철 2호선 운행 재개'), null);
+});

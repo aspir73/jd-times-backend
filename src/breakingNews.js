@@ -25,7 +25,7 @@ const NOTIFIED_KEEP = 40;
 
 const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|^\s*breaking(?:\s+news)?\s*[:：|\-–—]|[[【(<]\s*breaking(?:\s+news)?\s*[\]】)>]|突发|快讯/i;
 
-// 업무 관련 키워드 — STRONG은 우리 회사·직접 경쟁사
+// 업무 관련 키워드 — STRONG은 우리 회사·직접 경쟁사. TOPIC은 분야별 뉴스 4개 분야 범주를 따른다
 const STRONG_TERMS = ['삼성', 'samsung', '갤럭시', 'galaxy', 'lg', '스마트싱스', 'smartthings'];
 const TOPIC_TERMS = [
   '스마트홈', 'smart home', '홈ai', '홈 ai', '가전', '클라우드', 'cloud', '데이터센터', 'data center', 'datacenter', 'idc',
@@ -33,6 +33,11 @@ const TOPIC_TERMS = [
   '엔비디아', 'nvidia', '오픈ai', 'openai', '메타', '딥시크', 'deepseek', '화웨이', 'huawei', '샤오미', 'xiaomi',
   '알리바바', 'alibaba', '텐센트', 'tencent', '바이두', 'baidu', 'tsmc', '하이닉스', '반도체', 'ai', '인공지능',
   '华为', '小米', '阿里', '腾讯', '百度', '智能家居', '数据中心', '云',
+  // 분야별 뉴스 4개 분야(스마트홈·홈 허브 / 빅테크·클라우드·AI / 보안 / 업계 동향)에 맞춘 주제어 (2026-12-22 사용자 요청)
+  '홈 허브', '홈허브', '구글 홈', '알렉사', 'alexa', '매터', 'iot', '사물인터넷', '스마트기기', '스마트 기기',
+  '앤트로픽', 'anthropic', '클로드', 'claude', '제미나이', 'gemini', '챗gpt', 'chatgpt', 'gpt', 'llm', '에이전트', '오라클', 'oracle', '퍼플렉시티', 'perplexity',
+  '보안', '취약점', '제로데이', 'zero-day', '양자내성', '양자 내성', 'pqc', '암호화',
+  '파운드리', 'hbm', '메모리', '구조조정', '감원', '실적', 'layoff',
 ];
 // 대형 사고(보안·장애) — 회사 이름이 없어도 여러 매체가 동시에 보도하면 업무 관련으로 본다
 const INCIDENT_TERMS = [
@@ -42,7 +47,7 @@ const INCIDENT_TERMS = [
 ];
 const MAJOR_TERMS = [
   '인수', '합병', 'm&a', '압수수색', '사임', '별세', '리콜', '제재', '수출통제', '수출 통제', '관세', '소송', '파업',
-  'acquire', 'acquisition', 'recall', 'sanction', 'lawsuit', 'strike', 'ban', '收购', '制裁', '召回',
+  '구조조정', '감원', 'layoff', 'acquire', 'acquisition', 'recall', 'sanction', 'lawsuit', 'strike', 'ban', '收购', '制裁', '召回',
 ];
 // 이미 알려진 사건의 수사·재판 후속 기사 — [속보] 표시가 없으면 긴급 속보로 보지 않는다
 // (2026-12-07 사용자 요청: '삼성 자회사 기술유출 가담 혐의 변호사 사임' 기사가 '유출'+'사임'+6개 매체로 속보에 뜸)
