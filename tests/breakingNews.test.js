@@ -47,7 +47,7 @@ test('pickBreaking: marker story or multi-outlet incident; one outlet without ma
     [art('a', 'NHN클라우드 광주 데이터센터 해킹', '뉴시스'), art('b', 'NHN클라우드 광주리전 해킹', '디지털데일리'), art('c', 'NHN클라우드 데이터센터 광주 해킹 당해', '경향신문'), art('l', '[긴급] LG CNS, 계열사 클라우드PC 해킹 의심…접속 중단', '데일리시큐', 5)],
     { now: NOW }
   );
-  assert.ok(c.title.startsWith('[긴급] LG CNS'));
+  assert.equal(c, null); // [긴급] 표시가 있어도 1곳 보도로는 속보가 아니다
   // 3시간보다 오래된 기사는 후보가 아니다
   assert.equal(pickBreaking([art('a', '[속보] 삼성전자 냉각업체 인수', '연합', 200)], { now: NOW }), null);
 });
@@ -79,12 +79,16 @@ test('detectBreaking: notifies a new event once, then only updates the card', as
   const pushes = [];
   const notify = async (p) => (pushes.push(p), { sent: 1 });
   insert(env, 'a', '[속보] NHN클라우드 광주 데이터센터 해킹', 'KBC', 30);
+  // [속보] 표시가 있어도 매체 수 조건(8곳)을 채워야 한다 — 1곳만으로는 속보가 아니다
+  assert.equal((await detectBreaking(env, { notify })).found, false);
+  assert.equal(pushes.length, 0);
+  for (let i = 1; i <= 7; i++) insert(env, `n${i}`, `NHN클라우드 광주 데이터센터 해킹 피해 확인 ${i}`, `매체${i}`, 20 - i);
 
   let r = await detectBreaking(env, { notify });
   assert.equal(r.isNew, true);
   assert.equal(pushes.length, 1);
   assert.ok(pushes[0].body.includes('NHN클라우드'));
-  assert.equal((await getBreaking(env)).articleId, 'a');
+  assert.equal((await getBreaking(env)).outlets, 8);
 
   // 같은 사건 기사가 더 들어옴 → 카드만 갱신, 알림 없음
   insert(env, 'b', 'NHN클라우드 광주리전 해킹…GPU 취약점 악용', '디지털데일리', 10);
@@ -92,14 +96,14 @@ test('detectBreaking: notifies a new event once, then only updates the card', as
   r = await detectBreaking(env, { notify });
   assert.equal(r.updated, true);
   assert.equal(pushes.length, 1);
-  assert.equal((await getBreaking(env)).outlets, 3);
+  assert.equal((await getBreaking(env)).outlets, 10);
 
   // 다른 사건 → 새 알림
-  insert(env, 'l', '[긴급] LG CNS, 계열사 클라우드PC 해킹 의심…접속 중단', '데일리시큐', 1);
+  for (let i = 1; i <= 8; i++) insert(env, `l${i}`, `[긴급] LG CNS, 계열사 클라우드PC 해킹 의심…접속 중단 ${i}`, `LG매체${i}`, 1);
   r = await detectBreaking(env, { notify });
   assert.equal(r.isNew, true);
   assert.equal(pushes.length, 2);
-  assert.equal((await getBreaking(env)).articleId, 'l');
+  assert.ok((await getBreaking(env)).title.startsWith('[긴급] LG CNS'));
 
   // 7시간 뒤엔 카드가 내려간다
   assert.equal(await getBreaking(env, { now: Date.now() + 7 * 3600 * 1000 }), null);
@@ -133,7 +137,7 @@ test('pickBreaking: an old story re-collected late is not breaking (2026-12-08 M
   const freshOnes = cluster.map((x, i) => ({ ...x, pubDate: new Date(now - (20 + i * 10) * 60000).toUTCString() }));
   assert.ok(pickBreaking(freshOnes, { now }));
   // 오래된 소식이라도 새로 [속보] 표시가 붙은 기사(새 진전)는 후보가 된다
-  assert.ok(pickBreaking([...cluster, a('6', '[속보] 삼성전자, 美 냉각업체 모덱서스 인수 확정', '연합뉴스', 5, '2026-12-08T03:50:00Z')], { now }));
+  assert.equal(pickBreaking([...cluster, a('6', '[속보] 삼성전자, 美 냉각업체 모덱서스 인수 확정', '연합뉴스', 5, '2026-12-08T03:50:00Z')], { now }), null); // 새 진전이어도 매체 수(9곳)는 채워야 한다
 });
 
 test('classify: 영어 breaking은 머리말일 때만 속보 표시', () => {
