@@ -22,6 +22,10 @@ const FRESH_HOURS = 3; // 후보 기사는 최근 3시간 안에 발행·수집�
 const STALE_HOURS = 12;
 const LOAD_HOURS = 24; // 이미 알려진 소식인지 보려고 최근 24시간 수집분을 읽는다
 const NOTIFIED_KEEP = 40;
+// 속보로 인정하는 보도 매체 수 (2026-12-22 사용자 요청: 3·4·4곳 → 8·9·10곳)
+const INCIDENT_OUTLETS = 8; // 업무 관련 주제 + 사고
+const MAJOR_OUTLETS = 9; // 업무 관련 주제 + 인수·제재·소송 등
+const UNNAMED_OUTLETS = 10; // 회사 이름 없는 대형 사고(규모 표시 필요)
 
 const MARKER_RE = /[[【(<]\s*(?:속보|긴급|1보|2보)\s*[\]】)>]|^\s*(?:속보|긴급)\s*[:：|]|^\s*breaking(?:\s+news)?\s*[:：|\-–—]|[[【(<]\s*breaking(?:\s+news)?\s*[\]】)>]|突发|快讯/i;
 
@@ -214,7 +218,7 @@ export function pickBreaking(articles, { now = Date.now() } = {}) {
     // 업무 관련 + ([속보]/[긴급] 표시 or 사고를 3곳+·인수/제재 등을 4곳+가 보도), 또는 회사 이름 없어도 대형 사고를 4곳+가 보도
     const scaled = cluster.some((b) => SCALE_RE.test(b.title));
     const qualifies =
-      (c.topic && (anyMarker || (c.incident && outlets >= 3) || (c.major && outlets >= 4))) || (c.incident && outlets >= 4 && scaled);
+      (c.topic && (anyMarker || (c.incident && outlets >= INCIDENT_OUTLETS) || (c.major && outlets >= MAJOR_OUTLETS))) || (c.incident && outlets >= UNNAMED_OUTLETS && scaled);
     if (!qualifies) continue;
     const score =
       (anyMarker ? 4 : 0) + Math.min(outlets, 5) + (c.strong ? 3 : 0) + (c.incident ? 2 : 0) + (c.major ? 1 : 0) + (c.marker ? 1 : 0) +

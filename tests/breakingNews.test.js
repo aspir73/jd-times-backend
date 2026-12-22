@@ -29,13 +29,18 @@ test('pickBreaking: marker story or multi-outlet incident; one outlet without ma
       art('a', 'NHN클라우드 광주 데이터센터 해킹', '뉴시스', 20),
       art('b', 'NHN클라우드 광주리전 해킹…GPU 취약점 악용', '디지털데일리', 40),
       art('c', 'NHN클라우드, 광주 데이터센터 해킹 당해', '경향신문', 50),
+      art('g1', 'NHN클라우드 광주 데이터센터 해킹 피해 확인', '매체1', 15),
+      art('g2', 'NHN클라우드 광주 데이터센터 해킹 정황 포착', '매체2', 16),
+      art('g3', 'NHN클라우드 광주리전 해킹 사고 인정', '매체3', 17),
+      art('g4', 'NHN클라우드 광주 데이터센터 해킹 사과', '매체4', 18),
+      art('g5', 'NHN클라우드 광주 데이터센터 해킹 조사 착수', '매체5', 19),
       art('d', '삼성전자 새 TV 공개', '전자신문', 10),
       art('e', 'NHN클라우드 해킹 커뮤니티 글', '클리앙', 10, 'IT 커뮤니티'),
       art('f', 'NHN클라우드 광주 해킹 소식', 'GeekNews', 10, 'IT / 커뮤니티'),
     ],
     { now: NOW }
   );
-  assert.equal(b.outlets, 3);
+  assert.equal(b.outlets, 8);
   assert.ok(b.title.includes('NHN클라우드'));
   // [긴급] + 우리 회사 관련이면 1곳이어도 우선
   const c = pickBreaking(
@@ -122,6 +127,7 @@ test('pickBreaking: an old story re-collected late is not breaking (2026-12-08 M
     a('4', '삼성전자, 미국 데이터센터 냉각업체 인수 보도 관련 미확정 입장', '톱스타뉴스', 300, '2026-12-07T06:44:00Z'),
     a('5', '삼성전자, 美 냉각업체 모덱서스 인수 임박', '뉴스핌', 180, '2026-12-07T00:13:00Z'),
   ];
+  cluster.push(...[1, 2, 3, 4].map((n) => a(`x${n}`, `삼성전자, 美 냉각업체 모덱서스 인수 임박 보도 ${n}`, `매체${n}`, 200 + n, '2026-12-07T06:00:00Z')));
   assert.equal(pickBreaking(cluster, { now }), null);
   // 같은 기사들이 모두 방금 발행된 것이었다면 속보가 맞다
   const freshOnes = cluster.map((x, i) => ({ ...x, pubDate: new Date(now - (20 + i * 10) * 60000).toUTCString() }));
@@ -153,7 +159,7 @@ test('classify: 해설·소문 기사는 속보가 아님, 회사 이름 없는 
   const mk = (title, i) => ({ articleId: `a${i}`, title, link: `https://x/${i}`, source: `매체${i}`, category: 'IT / 보안', pubDate: new Date(now - 600000).toUTCString(), firstSeenMs: now - 300000 });
   const small = ['SOOP 해킹에 668명 개인정보 유출', 'SOOP 해킹 668명 개인정보 유출 확인', 'SOOP 해킹으로 668명 정보 유출', 'SOOP 해킹 668명 유출 토큰 무효화'].map(mk);
   assert.equal(pickBreaking(small, { now }), null);
-  const big = ['NHN페이코 해킹 570만명 개인정보 유출', 'NHN페이코 해킹 570만명 정보 유출 확인', 'NHN페이코 해킹, 570만명 정보 유출', 'NHN페이코 해킹 570만명 유출 사과'].map(mk);
+  const big = ['NHN페이코 해킹 570만명 개인정보 유출', 'NHN페이코 해킹 570만명 정보 유출 확인', 'NHN페이코 해킹, 570만명 정보 유출', 'NHN페이코 해킹 570만명 유출 사과', 'NHN페이코 해킹 570만명 유출 파문', 'NHN페이코 해킹 570만명 유출 경위', 'NHN페이코 해킹 570만명 유출 조사', 'NHN페이코 해킹 570만명 유출 대응', 'NHN페이코 해킹 570만명 유출 피해', 'NHN페이코 해킹 570만명 유출 사태'].map(mk);
   assert.ok(pickBreaking(big, { now }));
 });
 
