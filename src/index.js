@@ -1270,7 +1270,8 @@ export default {
     // 07:30·13:00·17:00부터 30분 간격으로 새 회차를 찾아 사내 메신저로 한 번 보낸다 (비밀값 MESSENGER_WEBHOOK_URL이 있을 때만)
     if (plan.messengerSend) {
       ctx.waitUntil(
-        sendLatestRunToMessenger(env, { now: event.scheduledTime, getDashboard: (e) => getTodayDashboard(e, { ctx }) })
+        // force: 저장본(stale-while-revalidate)을 쓰면 정각 틱이 새 회차를 못 봐 30분씩 늦는다 (2026-12-22 13:00). 이미 보낸 회차는 이 호출 전에 끝나므로 시트 읽기는 하루 6번 이내.
+        sendLatestRunToMessenger(env, { now: event.scheduledTime, getDashboard: (e) => getTodayDashboard(e, { force: true }) })
           .then((r) => console.log('[cron] 메신저 전송:', JSON.stringify(r).slice(0, 300)))
           .catch((err) => console.log('[cron] 메신저 전송 실패:', String(err?.message || err)))
       );
