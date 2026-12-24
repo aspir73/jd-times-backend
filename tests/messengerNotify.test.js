@@ -103,3 +103,19 @@ test('번역 안 된 외신 제목은 보내기 전에 번역한다 (한글 제�
   const failing = await withKoreanTitles({ AI: {} }, r, async (ai, title) => title); // 번역 실패 → 원래 제목
   assert.equal(failing.top[0].title, r.top[0].title);
 });
+
+test('꼭 볼 기사가 빈 회차는 20분 뒤 알림 한 줄을 보내고 기록한다', async () => {
+  const store = {};
+  const calls = [];
+  const fetchFn = async (url, init) => { calls.push(JSON.parse(init.body).text); return { ok: true, status: 200, text: async () => 'ok' }; };
+  const getDashboard = async () => ({ runs: [run('2026-12-24 16:34', [])] });
+  // 회차가 막 올라온 때(10분)는 쓰는 도중일 수 있어 기다린다
+  const early = await sendLatestRunToMessenger(env(store), { now: kst('2026-12-24 16:44'), getDashboard, fetchFn });
+  assert.equal(early.skipped, 'NO_NEW_RUN');
+  const r = await sendLatestRunToMessenger(env(store), { now: kst('2026-12-24 17:00'), getDashboard, fetchFn });
+  assert.equal(r.empty, true);
+  assert.match(calls[0], /^\*\*JD Times 12\/24 16:30 기준\*\*\n━+\n.*선정된 기사가 없습니다/s);
+  const again = await sendLatestRunToMessenger(env(store), { now: kst('2026-12-24 17:30'), getDashboard, fetchFn });
+  assert.equal(again.skipped, 'ALREADY_SENT');
+  assert.equal(calls.length, 1);
+});

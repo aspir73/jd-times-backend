@@ -92,6 +92,32 @@ export function pickRunToSend(runs, sentId, now = Date.now()) {
   );
 }
 
+const EMPTY_RUN_MIN_AGE_MIN = 20; // 시트에 쓰는 도중의 회차를 빈 회차로 오해하지 않도록 이만큼 지난 뒤에만 본다
+
+/** 순수 함수: 오늘 올라왔고 꼭 볼 기사가 비어 있는, 아직 알리지 않은 가장 최근 회차 (없으면 null) */
+export function pickEmptyRun(runs, sentId, now = Date.now()) {
+  const today = kstDate(now);
+  const nowMin = kstMinutes(now);
+  return (
+    (runs || [])
+      .filter((r) => r?.generatedAt && r.generatedAt.startsWith(today) && r.generatedAt !== sentId && slotLabelOf(r.generatedAt))
+      .filter((r) => !Array.isArray(r.top) || r.top.length === 0)
+      .filter((r) => {
+        const p = parseKst(r.generatedAt);
+        const age = p ? nowMin - p.minutes : -1;
+        return age >= EMPTY_RUN_MIN_AGE_MIN && age <= FRESH_RUN_MS / 60000;
+      })
+      .sort((a, b) => b.generatedAt.localeCompare(a.generatedAt))[0] || null
+  );
+}
+
+export function formatEmptyRunMessage(run) {
+  const p = parseKst(run.generatedAt);
+  const [, mo, d] = (p?.date || '').split('-').map(Number);
+  const head = bold(`JD Times ${mo}/${d} ${slotLabelOf(run.generatedAt)} 기준`);
+  return [head, MESSAGE_DIVIDER, '이번 회차는 꼭 볼 기사로 선정된 기사가 없습니다. (선정 기준을 넘는 기사 없음 또는 선정 작업 점검 필요)'].join('\n');
+}
+
 /**
  * 보내기 직전 안전장치: 제목이 번역 안 된 외신(한글 없는 영문·한자)이면 번역해서 '[외신] …'으로 보낸다.
  * 예약 작업이 가끔 영문 제목을 그대로 올린다 (2026-12-22 12:30 회차 — 사용자 요청). 번역 실패 시 원래 제목 유지.
@@ -128,7 +154,15 @@ export async function sendLatestRunToMessenger(env, { now = Date.now(), getDashb
   if (sent && sent.date === kstDate(now) && winStart !== undefined && sent.minutes >= winStart) return { skipped: 'ALREADY_SENT', sent: sentId };
   const dash = await getDashboard(env);
   const run = pickRunToSend(dash?.runs, sentId, now);
-  if (!run) return { skipped: 'NO_NEW_RUN' };
+  if (!run) {
+    // 안전장치: 회차는 올라왔는데 '오늘의 뉴스'(꼭 볼 기사)가 비었으면 알림 한 줄을 보내고 기록한다 (2026-12-24 16:30 회차가 비어 아무 말 없이 건너뛴 일)
+    const empty = pickEmptyRun(dash?.runs, sentId, now);
+    if (!empty) return { skipped: 'NO_NEW_RUN' };
+    const result = await postToMessenger(env, formatEmptyRunMessage(empty), fetchFn);
+    if (!result.ok) return { error: 'WEBHOOK_FAILED', status: result.status, body: result.body };
+    await env.RSS_CACHE.put(SENT_KEY, empty.generatedAt, { expirationTtl: SENT_KEEP_SECONDS });
+    return { sent: empty.generatedAt, items: 0, empty: true, status: result.status };
+  }
   const result = await postToMessenger(env, formatRunMessage(await withKoreanTitles(env, run)), fetchFn);
   if (!result.ok) return { error: 'WEBHOOK_FAILED', status: result.status, body: result.body };
   await env.RSS_CACHE.put(SENT_KEY, run.generatedAt, { expirationTtl: SENT_KEEP_SECONDS });
