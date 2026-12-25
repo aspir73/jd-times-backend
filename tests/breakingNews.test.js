@@ -191,3 +191,11 @@ test('classify: 분야별 뉴스 4개 분야의 주제어도 업무 관련으로
   assert.ok(classify('메모리 업체 대규모 구조조정 단행')); // 업계 동향
   assert.equal(classify('[속보] 서울 지하철 2호선 운행 재개'), null);
 });
+
+test('classify: 반도체·AI칩 기사는 속보에서 제외하되 엔비디아·GPU 이름만으로는 제외하지 않는다', () => {
+  assert.equal(classify('[속보] 삼성전자 반도체 공장 정전…생산 차질'), null);
+  assert.equal(classify('[속보] TSMC 파운드리 공장 화재'), null);
+  assert.equal(classify('SK하이닉스 HBM 공급 중단'), null);
+  assert.equal(classify('[속보] 엔비디아 AI 칩 수출 차단'), null);
+  assert.ok(classify('엔비디아 클라우드 서비스 해킹 사고 유출'));
+});

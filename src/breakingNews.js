@@ -35,13 +35,13 @@ const TOPIC_TERMS = [
   '스마트홈', 'smart home', '홈ai', '홈 ai', '가전', '클라우드', 'cloud', '데이터센터', 'data center', 'datacenter', 'idc',
   '구글', 'google', '애플', 'apple', '아마존', 'amazon', 'aws', '마이크로소프트', 'microsoft', '애저', 'azure',
   '엔비디아', 'nvidia', '오픈ai', 'openai', '메타', '딥시크', 'deepseek', '화웨이', 'huawei', '샤오미', 'xiaomi',
-  '알리바바', 'alibaba', '텐센트', 'tencent', '바이두', 'baidu', 'tsmc', '하이닉스', '반도체', 'ai', '인공지능',
+  '알리바바', 'alibaba', '텐센트', 'tencent', '바이두', 'baidu', 'ai', '인공지능',
   '华为', '小米', '阿里', '腾讯', '百度', '智能家居', '数据中心', '云',
   // 분야별 뉴스 4개 분야(스마트홈·홈 허브 / 빅테크·클라우드·AI / 보안 / 업계 동향)에 맞춘 주제어 (2026-12-22 사용자 요청)
   '홈 허브', '홈허브', '구글 홈', '알렉사', 'alexa', '매터', 'iot', '사물인터넷', '스마트기기', '스마트 기기',
   '앤트로픽', 'anthropic', '클로드', 'claude', '제미나이', 'gemini', '챗gpt', 'chatgpt', 'gpt', 'llm', '에이전트', '오라클', 'oracle', '퍼플렉시티', 'perplexity',
   '보안', '취약점', '제로데이', 'zero-day', '양자내성', '양자 내성', 'pqc', '암호화',
-  '파운드리', 'hbm', '메모리', '구조조정', '감원', '실적', 'layoff',
+  '구조조정', '감원', '실적', 'layoff',
 ];
 // 대형 사고(보안·장애) — 회사 이름이 없어도 여러 매체가 동시에 보도하면 업무 관련으로 본다
 const INCIDENT_TERMS = [
@@ -63,6 +63,8 @@ const POLICY_WARNING_RE = /주문|당부|권고|권유|강화|점검|고삐|우�
 const RUMOR_RE = /(인수|합병|매각|인수전|추진|검토|철수)설|소문|루머|것으로 알려|알려졌다|전해졌|확정된 사항 없|부인(?:했|하며|하고|한다|설)|rumou?r|reportedly|in talks/i;
 // 회사 이름 없는 사고(주제 키워드 없음)가 속보가 되려면 규모가 보여야 한다 — 50만 명·건 이상 또는 억 단위, 생산·서비스 중단
 const SCALE_RE = /(?:\d{3,}|[5-9]\d)만\s*(?:명|건|개|곳)|\d+(?:\.\d+)?억\s*(?:명|건)|생산\s*중단|가동\s*중단|서비스\s*중단|접속\s*중단|먹통|마비|대규모|대란|전면 중단|공장.{0,6}멈/;
+// 반도체·AI칩 기사는 속보에서 제외 (2026-12-22 뉴스 선택과 같은 규칙, 2026-12-25 사용자 요청). 엔비디아·GPU 같은 회사·제품 이름만으로는 제외하지 않는다
+const CHIP_RE = /반도체|파운드리|하이닉스|마이크론|tsmc|micron|semiconductor|foundry|hbm|d\s?ram|낸드|nand|웨이퍼|wafer|ai\s?칩|칩셋|메모리\s?(?:가격|시장|업황|공급|칩)|\bchips?\b|半导体|芯片/i;
 const EXCLUDE_RE = /주가|특징주|목표주가|증시|코스피|코스닥|상한가|하한가|시황|급등|급락|장중|etf|환율|stock|shares|股价|涨停|跌停/i;
 // 커뮤니티 글은 속보 후보에서 뺀다. 카테고리는 2026-12-08부터 '분야 / 주제' 형식('IT / 커뮤니티'), 옛 이름도 남겨 둔다.
 const EXCLUDED_CATEGORIES = new Set(['IT 커뮤니티', 'IT / 커뮤니티']);
@@ -126,7 +128,7 @@ const COMPANY_REPEAT_MS = 24 * 3600 * 1000;
 /** 기사 한 건이 속보 후보인지와 점수 */
 export function classify(title) {
   const text = lower(title);
-  if (EXCLUDE_RE.test(text)) return null;
+  if (EXCLUDE_RE.test(text) || CHIP_RE.test(text)) return null;
   const marker = MARKER_RE.test(title);
   if (LEGAL_FOLLOWUP_RE.test(text)) return null;
   if (POLICY_WARNING_RE.test(text)) return null;
